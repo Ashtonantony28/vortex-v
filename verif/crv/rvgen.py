@@ -11,10 +11,11 @@ Register roles: x1..x27 random sources/destinations (plus occasional x0
 destinations), x28 scratch for JALR targets, x29 loop counter, x30 data base,
 x31 tohost pointer.
 
-With irq=True (ADR 0015) the program also takes timer interrupts: a prologue
-enables them and arms the core harness's MTIMECMP, and a handler after the
-tohost store re-arms it a pseudo-random number of cycles ahead (from mcycle)
-and counts interrupts. With faults=True (ADR 0016) some loads and stores are
+With irq=True (ADR 0015, 0017) the program also takes timer and external
+interrupts: a prologue enables both, arms the core harness's MTIMECMP and asks
+the harness to raise irq_ext; a handler after the tohost store re-arms whichever
+fired a pseudo-random number of cycles ahead (from mcycle) and counts them. The
+two sources collide often, so the external-before-timer priority is exercised. With faults=True (ADR 0016) some loads and stores are
 misaligned; the same handler counts each fault and skips the instruction. In
 either mode x27 is the handler's own register, so random code never uses it;
 the handler saves and restores everything else it touches.
@@ -24,8 +25,8 @@ The same seed always yields the same program, so a failing seed reproduces.
 import random
 from collections import Counter
 
-from rvasm import (Asm, CODE_LIMIT, DATA_BASE, DATA_SIZE, MASK64, MTIMECMP_ADDR, RESET_PC,
-                   TOHOST_ADDR)
+from rvasm import (Asm, CODE_LIMIT, DATA_BASE, DATA_SIZE, EXTIRQ_ADDR, MASK64, MTIMECMP_ADDR,
+                   RESET_PC, TOHOST_ADDR)
 
 POOL = list(range(1, 28))
 R_SCRATCH, R_LOOP, R_BASE, R_TOHOST = 28, 29, 30, 31
@@ -53,8 +54,13 @@ MSTATUS_MIE, MIE_MTIE = 1 << 3, 1 << 7
 # Interrupt mode: the handler's register, its save area (outside the checked data
 # region) and how far ahead it re-arms the timer: IRQ_GAP_MIN + (mcycle & IRQ_GAP_MASK).
 R_IRQ = 27
-IRQ_SAVE = TOHOST_ADDR + 0x40          # +0 x28, +8 x26, +16 interrupt count, +24 fault count
+IRQ_SAVE = TOHOST_ADDR + 0x40          # +0 x28, +8 x26, +16 interrupt count, +24 fault count,
+                                       # +32 external interrupt count
 IRQ_FIRST, IRQ_GAP_MIN, IRQ_GAP_MASK = 40, 48, 63   # the gap outlasts the handler
+EXT_FIRST, EXT_GAP_MIN, EXT_GAP_MASK = 70, 60, 63   # external: harness re-raise delay
+EXT_DELAY_SHIFT = 8                    # harness EXTIRQ_ADDR: delay in bits 63:8
+IRQ_M_EXT = 11
+MIE_MEIE_SHIFT = 11
 CSR_MEPC, CSR_MCAUSE = 0x341, 0x342
 MIS_WEIGHT = 3                         # misaligned loads/stores, relative to the mix
 # CSRs the random programs read (ADR 0014): mscratch, minstret, instret, mlstat,
@@ -260,8 +266,14 @@ class RandomProgram:
         a.csrw(CSR_MTVEC, R_IRQ)
         if not self.irq:
             return
-        a.addi(R_IRQ, 0, MIE_MTIE)
-        a.csrw(CSR_MIE, R_IRQ)
+        a.addi(R_IRQ, 0, 1)
+        a.slli(R_IRQ, R_IRQ, MIE_MEIE_SHIFT)
+        a.ori(R_IRQ, R_IRQ, MIE_MTIE)
+        a.csrw(CSR_MIE, R_IRQ)                  # MTIE | MEIE
+        a.addi(R_IRQ, 0, EXT_FIRST)
+        a.slli(R_IRQ, R_IRQ, EXT_DELAY_SHIFT)
+        a.la(R_SCRATCH, EXTIRQ_ADDR)
+        a.sd(R_IRQ, R_SCRATCH, 0)               # irq_ext rises EXT_FIRST cycles from now
         a.csrr(R_IRQ, CSR_MCYCLE)
         a.addi(R_IRQ, R_IRQ, IRQ_FIRST)
         a.la(R_SCRATCH, MTIMECMP_ADDR)
@@ -269,14 +281,14 @@ class RandomProgram:
         a.csrrsi(0, CSR_MSTATUS, MSTATUS_MIE)
 
     def _irq_handler(self, a):
-        """Interrupt: count it and re-arm the timer. Fault: count it and skip the
+        """Interrupt: count it and re-arm its source (timer or external). Fault: count it and skip the
         instruction. Every register but x27 survives."""
         a.label("irq_handler")
         a.la(R_IRQ, IRQ_SAVE)
         a.sd(R_SCRATCH, R_IRQ, 0)
         a.sd(26, R_IRQ, 8)
         a.csrr(26, CSR_MCAUSE)
-        a.blt(26, 0, "irq_timer")                  # bit 63: an interrupt
+        a.blt(26, 0, "irq_any")                    # bit 63: an interrupt
         a.ld(26, R_IRQ, 24)
         a.addi(26, 26, 1)
         a.sd(26, R_IRQ, 24)
@@ -284,10 +296,24 @@ class RandomProgram:
         a.addi(R_SCRATCH, R_SCRATCH, 4)
         a.csrw(CSR_MEPC, R_SCRATCH)
         a.jal(0, "irq_return")
-        a.label("irq_timer")
-        a.ld(26, R_IRQ, 16)
+        a.label("irq_any")
+        a.ld(R_SCRATCH, R_IRQ, 16)
+        a.addi(R_SCRATCH, R_SCRATCH, 1)
+        a.sd(R_SCRATCH, R_IRQ, 16)
+        a.andi(26, 26, 0xFF)
+        a.addi(R_SCRATCH, 0, IRQ_M_EXT)
+        a.bne(26, R_SCRATCH, "irq_timer")
+        a.ld(26, R_IRQ, 32)                     # external: count, drop irq_ext, re-raise later
         a.addi(26, 26, 1)
-        a.sd(26, R_IRQ, 16)
+        a.sd(26, R_IRQ, 32)
+        a.csrr(R_SCRATCH, CSR_MCYCLE)
+        a.andi(26, R_SCRATCH, EXT_GAP_MASK)
+        a.addi(26, 26, EXT_GAP_MIN)
+        a.slli(26, 26, EXT_DELAY_SHIFT)
+        a.la(R_SCRATCH, EXTIRQ_ADDR)
+        a.sd(26, R_SCRATCH, 0)
+        a.jal(0, "irq_return")
+        a.label("irq_timer")
         a.csrr(R_SCRATCH, CSR_MCYCLE)
         a.andi(26, R_SCRATCH, IRQ_GAP_MASK)
         a.add(R_SCRATCH, R_SCRATCH, 26)
