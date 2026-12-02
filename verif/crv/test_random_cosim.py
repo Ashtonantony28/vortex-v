@@ -99,7 +99,7 @@ if cocotb is not None:
         seeds = parse_seeds(os.environ.get("VORTEX_RANDOM_SEEDS", DEFAULT_SEEDS))
         mix = MIXES[os.environ.get("VORTEX_RANDOM_MIX", "default")]
         irq = os.environ.get("VORTEX_RANDOM_IRQ") == "1"
-        total = spec = mispredicts = irqs = faults = 0
+        total = spec = mispredicts = irqs = exts = faults = 0
         for seed in seeds:
             asm, data, _ = RandomProgram(seed, n_items=N_ITEMS, mix=mix, irq=irq,
                                          faults=irq).build()
@@ -111,15 +111,18 @@ if cocotb is not None:
                 count = iss.mem.load(IRQ_SAVE + 16, 8)
                 assert count == len(state["irqs"]) > 0, \
                     f"seed{seed}: handler counted {count}, RTL took {len(state['irqs'])}"
+                ext = iss.mem.load(IRQ_SAVE + 32, 8)
+                assert 0 < ext < count, f"seed{seed}: {ext} of {count} interrupts were external"
                 irqs += count
+                exts += ext
                 faults += iss.mem.load(IRQ_SAVE + 24, 8)
             if hasattr(dut, "dbg_mispredicts"):
                 spec += int(dut.dbg_spec_branches.value)
                 mispredicts += int(dut.dbg_mispredicts.value)
         dut._log.info("random co-sim: %d seeds, %d retired instructions matched the ISS, "
                       "data region matched; %d predicted branches, %d mispredicts, "
-                      "%d interrupts, %d misaligned faults", len(seeds), total, spec, mispredicts,
-                      irqs, faults)
+                      "%d interrupts (%d external), %d misaligned faults", len(seeds), total, spec,
+                      mispredicts, irqs, exts, faults)
         assert not irq or faults > 0, "no misaligned access trapped"
 
 

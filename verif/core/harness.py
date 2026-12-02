@@ -69,7 +69,11 @@ def _mmio_store(state, addr, data):
     elif addr == MTIMECMP_ADDR:
         state["mtimecmp"] = data & MASK64
     elif addr == EXTIRQ_ADDR:
+        # bit 0 = the level now; bits 63:8 = n > 0 raises it again n cycles later,
+        # like a device that interrupts on its own (the random programs use this)
         state["ext"] = data & 1
+        delay = (data & MASK64) >> 8
+        state["ext_at"] = state["cycles"] + delay if delay else None
 
 
 async def _mem_model(dut, mem, state):
@@ -151,7 +155,8 @@ async def run_program(dut, words, max_cycles=2000, debug=False, data=None):
     (all ones after reset, so no interrupt unless a program writes it) and drives
     irq_timer high, registered like the SoC, while the cycle count >= it. Each
     External interrupt (ADR 0017): irq_ext follows bit 0 of the last store to
-    EXTIRQ_ADDR, registered the same way.
+    EXTIRQ_ADDR, registered the same way; a store with bits 63:8 = n > 0 also
+    raises it again n cycles later.
     dbg_irq pulse is recorded in state["irqs"] as (the number of instructions
     retired before it, the mip levels the core saw), so a co-sim can take the same
     interrupt in the ISS at the same point.
@@ -162,7 +167,7 @@ async def run_program(dut, words, max_cycles=2000, debug=False, data=None):
     clk_task = cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
     mem = _load_program(words, data=data)
     state = {"halt": False, "tohost": None, "stop": False, "mlstat_sat": 0, "cycles": 0,
-             "mtimecmp": MASK64, "ext": 0, "irqs": []}
+             "mtimecmp": MASK64, "ext": 0, "ext_at": None, "irqs": []}
     has_irq = hasattr(dut, "irq_timer")
 
     # Assert reset and initialise memory inputs
@@ -195,6 +200,8 @@ async def run_program(dut, words, max_cycles=2000, debug=False, data=None):
                 state["irqs"].append((len(retires), mip))
                 if debug:
                     dut._log.info("interrupt taken after %d retires", len(retires))
+            if state["ext_at"] is not None and cyc >= state["ext_at"]:
+                state["ext"], state["ext_at"] = 1, None
             # The levels for the next edge: the SoC registers cycle >= mtimecmp.
             levels = (int(cyc >= state["mtimecmp"]), state["ext"])
             dut.irq_timer.value = levels[0]
