@@ -62,7 +62,7 @@ TEST_BEGIN
   CHECK(14, t1, (8 << 60) | 0x123)
   csrw satp, zero
   # unknown CSR, writing a read-only CSR, ecall/ebreak from M
-  TRAP(15, 2, csrr t0, 0x7a0)
+  TRAP(15, 2, csrr t0, 0x7b0)                # dcsr: no debug mode (tselect-tdata3 read zero)
   TRAP(16, 2, csrw mhartid, zero)
   TRAP(17, 11, ecall)
   TRAP(18, 3, ebreak_here: ebreak)
