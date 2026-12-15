@@ -159,7 +159,9 @@ module vortex_soc
       .dbg_wb_valid     (),
       .dbg_wb_rd        (),
       .dbg_wb_data      (),
-      .dbg_mlstat_sat   ()
+      .dbg_mlstat_sat   (),
+      .dbg_wb_fp        (),
+      .dbg_fflags       ()
     );
     assign imem_addr1 = imem_addr + XLEN'(4);
     /* verilator lint_off UNUSEDSIGNAL */   // the in-order core has one fetch port

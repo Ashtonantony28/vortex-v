@@ -6,6 +6,8 @@
 `ifndef VORTEX_FPU_PKG_SV
 `define VORTEX_FPU_PKG_SV
 package vortex_fpu_pkg;
+  // Not every top uses every constant (the out-of-order cores use none of them).
+  /* verilator lint_off UNUSEDPARAM */
 
   // ---- operations ---------------------------------------------------------
   localparam int unsigned FPU_OP_W = 5;
@@ -86,5 +88,6 @@ package vortex_fpu_pkg;
   localparam logic [FLEN-1:0] D_QNAN = 64'h7FF8_0000_0000_0000;
   localparam logic [S_W-1:0]  NAN_BOX = 32'hFFFF_FFFF;
 
+  /* verilator lint_on UNUSEDPARAM */
 endpackage
 `endif
