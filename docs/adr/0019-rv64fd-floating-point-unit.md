@@ -1,6 +1,6 @@
 # 0019. RV64 F/D floating-point unit: one sequential FMA-based datapath, SoftFloat-checked model
 
-- **Status:** Proposed
+- **Status:** Proposed (to be Accepted with ADR 0018 when branch `vx-priv` merges; integration steps 1-6 and 8 are done, see "Integration status")
 - **Date:** 2026-12-15
 
 ## Context
@@ -144,3 +144,26 @@ Size: about 17.6k generic gates incl. 864 flip-flops (yosys 0.33 `synth` + `abc`
 - No timing or sky130 area number exists yet: the gate count above is a generic-cell estimate.
   The critical paths are expected in `PRE` (classify + 53-bit normalize) and `ADD`
   (165-bit align + add); both have a register on each side.
+
+## Integration status (2026-12-15, branch `vx-priv`)
+
+Steps 1-6 and 8 of the integration plan are implemented on the PRIV=1 hart (ADR 0018) behind
+`vortex_core` parameter `FPU` (default 0; valid only with `PRIV = 1`); the cocotb configuration
+`vortex_core_gc` is `PRIV = 1, FPU = 1`, i.e. RV64GC.
+
+- RTL: `vortex_fpregfile`, `vortex_fpu_decode` (decode checked against
+  `fpu_model.decode_fp` through the ISS in lockstep, including random OP-FP/FMADD words in
+  the constrained-random programs), `fcsr`/`frm`/`fflags`, `mstatus.FS`/`SD` (reset Off; any
+  f-register or fcsr write sets Dirty; no Clean tracking), `misa.F`/`D`, FLW/FLD/FSW/FSD and
+  C.FLD/C.FSD/C.FLDSP/C.FSDSP through the integer load/store, MMU and fault path.
+- `vortex_fpu`'s flops reset asynchronously, like the core around them (Verilator 5.054
+  flags a mixed sync/async reset net otherwise); behaviour is unchanged and the bench is
+  still bit-exact against the model and the SoftFloat fixture.
+- The ISS (`model/iss/priv.py`, `fpu=True`) executes F/D through `fpu_model.fpu_exec`; the
+  lockstep co-sim compares f-register write-backs (`dbg_wb_fp`) and `fflags` at every retire.
+- Verification: `verif/priv/tests/fp.S` (FS rules, rounding-mode legality, NaN boxing,
+  faults, interrupts around a divide, sstatus.FS from S); upstream `rv64uf`/`rv64ud` `-p` and
+  `-v` in `verif/conformance/test_conformance_priv.py`; constrained-random FP in every static
+  and dynamic rounding mode, FS toggling and decoder fuzz in `verif/crv/test_random_gc.py`.
+- Not done: step 7 (the FPU on the out-of-order core). FP latency is as in the table above;
+  the in-order hart waits for each op, so FP code runs at roughly 1/20 of integer throughput.

@@ -9,7 +9,14 @@ name: CI
 #               two-wide with SPEC_BRANCHES=1, plus LSQ=1, plus XM_LATENCY=3), the
 #               SoC (vortex_soc, also with the capture/compare timer, and that
 #               unit alone at small sizes), the Arty A7 top (arty_a7_top) and the
-#               standalone F/D FPU (vortex_fpu, rtl/core/fpu_files.f, ADR 0019).
+#               standalone F/D FPU (vortex_fpu, rtl/core/fpu_files.f, ADR 0019),
+#               and the OS-capable hart: vortex_core PRIV=1 (ADR 0018), with 1-entry
+#               TLBs, and PRIV=1 FPU=1 (RV64GC, ADR 0019).
+#   The tests job also runs the PRIV=1 suites in lockstep with the privileged ISS:
+#   verif/priv (directed tests incl. the S-mode boot capstone, with and without
+#   stall injection), verif/conformance/test_conformance_priv.py (riscv-tests -p
+#   and -v, RV64GC + si/mi) and verif/crv/test_random_gc.py (constrained-random
+#   RV64GC, 16 seeds; more with VORTEX_GC_SEEDS=0-199). Both jobs have a timeout.
 #   The tests job runs the FPU model against the committed SoftFloat fixture and
 #   the FPU RTL bit-exact regression + rounding mutants (verif/fpu, ADR 0019).
 #   The tests job also runs the yosys SAT proof of the LSQ forwarding unit
@@ -28,6 +35,7 @@ jobs:
   tests:
     name: pytest + cocotb RTL sim (gate)
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -53,6 +61,7 @@ jobs:
   lint:
     name: Verilator lint (gate)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -84,3 +93,6 @@ jobs:
           verilator --lint-only -Wall --top-module vortex_fpu -f rtl/core/fpu_files.f
           verilator --lint-only -Wall --top-module vortex_fpu -GMUL_DIGIT_W=1 -f rtl/core/fpu_files.f
           verilator --lint-only -Wall --top-module vortex_fpu -GMUL_DIGIT_W=8 -f rtl/core/fpu_files.f
+          verilator --lint-only -Wall --top-module vortex_core -GPRIV=1 -f rtl/core/files.f
+          verilator --lint-only -Wall --top-module vortex_core -GPRIV=1 -GITLB_ENTRIES=1 -GDTLB_ENTRIES=1 -f rtl/core/files.f
+          verilator --lint-only -Wall --top-module vortex_core -GPRIV=1 -GFPU=1 -f rtl/core/files.f

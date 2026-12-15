@@ -11,7 +11,7 @@
 // except mcycle, which counts clock cycles.
 //
 // Implemented: mstatus/sstatus (SIE MIE SPIE MPIE SPP MPP MPRV SUM MXR TVM TW TSR;
-// UXL = SXL = 64-bit; FS = 0 until the FPU lands), misa, medeleg/mideleg, mie/mip
+// UXL = SXL = 64-bit; FS reads Off with FPU = 0), misa, medeleg/mideleg, mie/mip
 // and sie/sip, mtvec/stvec (direct or vectored), mscratch/sscratch, mepc/sepc,
 // mcause/scause, mtval/stval, satp (Bare or Sv39; ASID read-only zero),
 // mcounteren/scounteren (CY, TM, IR), cycle/time/instret and mcycle/minstret,

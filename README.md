@@ -62,6 +62,30 @@ severity-ranked audits.
   and bit-exact numpy golden models for the ML ops. See
   [ADR 0005](docs/adr/0005-verification-strategy.md).
 
+### The OS-capable hart: `PRIV=1`, `PRIV=1 FPU=1` (RV64GC)
+
+`vortex_core` with `PRIV=1` is an in-order RV64IMAC hart with M/S/U modes, trap delegation,
+Sv39 virtual memory (hardware page-table walker with A/D updates, small ITLB/DTLB) and a memory
+stall contract for caches and a real bus ([ADR 0018](docs/adr/0018-privileged-hart-sv39.md),
+[docs/M2-INTERFACE.md](docs/M2-INTERFACE.md)). `FPU=1` adds F and D through a sequential
+SoftFloat-checked FPU ([ADR 0019](docs/adr/0019-rv64fd-floating-point-unit.md)), making it
+RV64GC: hart 0 of CX-1, meant to boot a standard RISC-V OS. `PRIV=0` (default) is the M1 core,
+unchanged.
+
+Every PRIV=1 run is a lockstep co-sim against the privileged golden ISS (`model/iss/priv.py`),
+with and without random stall bursts:
+
+```bash
+python3 -m pytest verif/priv/ -q                               # directed + S-mode boot capstone
+python3 -m pytest verif/conformance/test_conformance_priv.py -q  # riscv-tests -p/-v, RV64GC + si/mi
+python3 -m pytest verif/crv/test_random_gc.py -q               # constrained-random RV64GC
+VORTEX_GC_SEEDS=0-199 python3 -m pytest verif/crv/test_random_gc.py -q -k cosim   # more seeds
+verilator --lint-only -Wall --top-module vortex_core -GPRIV=1 -GFPU=1 -f rtl/core/files.f
+```
+
+Limits (docs/KNOWN-ISSUES.md I32-I36): CPI > 1 (walks, straddling fetches, multi-cycle FPU),
+global TLB flush on any `sfence.vma`, no ASIDs, no PMP, no Sstc, no debug mode.
+
 ## Directory layout
 
 ```
@@ -74,7 +98,8 @@ vortex-v/
 │   ├── KNOWN-ISSUES.md       # open and fixed issues, with regression tests
 │   ├── XMLACC-SPEC-v1.md     # the frozen Xmlacc ISA spec
 │   ├── M1-INTERFACE-v1.md    # core port / retire contract shared by every core
-│   └── adr/                  # architecture decision records 0001-0011
+│   ├── M2-INTERFACE.md       # PRIV=1 additions: stall contract, access faults, fence.i pulse
+│   └── adr/                  # architecture decision records 0001-0019
 ├── rtl/core/                 # in-order + out-of-order RV64IM + Xmlacc cores; files.f is the filelist
 ├── rtl/soc/                  # vortex_soc: core + RAM + UART + LEDs (ADR 0011)
 ├── rtl/fpga/                 # vendor wrappers (RAM, clock) and the Arty A7 top
@@ -89,6 +114,8 @@ vortex-v/
     ├── core/                 # directed cocotb tests + lockstep co-sim; rvasm, harness, cores
     ├── conformance/          # riscv-tests on the ISS and on every core
     ├── crv/                  # seeded constrained-random programs, co-simmed vs the ISS
+    ├── priv/                 # PRIV=1 directed tests (paging, traps, A, C, F/D, boot capstone)
+    ├── fpu/                  # vortex_fpu bit-exact bench vs the model and SoftFloat fixture
     ├── formal/               # yosys SAT proof of the LSQ forwarding unit
     ├── workloads/            # NeuroFlight int8 policy, bit-exact on every core
     └── soc/                  # gcc-built C program on the SoC, checked over the UART

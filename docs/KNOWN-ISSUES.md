@@ -130,3 +130,26 @@ correctness failures — the full suite is green — but they're real and owned.
   after the pin edge (synchroniser). Both are one 20 ns clock or two against a 1 µs tick.
 - **I31 (missing feature):** pending compares can only be cancelled all at once (CMP_FLUSH); there
   is no per-slot or per-output cancel, and TIME cannot be written.
+
+## PRIV=1 hart and F/D (ADR 0018, 0019)
+- **I32 (performance, by design):** the PRIV=1 hart is in-order and CPI > 1: a 32-bit
+  instruction straddling a word takes two fetch cycles, every TLB miss a hardware walk (one PTE
+  per cycle, plus an A/D write-back), AMOs two cycles, the divider and every FPU op (other than
+  loads/stores) their full latency (FMUL/FMA 18, FDIV.D 58 cycles) with the hart waiting.
+  Performance belongs to the out-of-order core once privilege moves there (a later ADR).
+- **I33 (performance, by design):** no ASIDs; every `sfence.vma` (whatever its rs1/rs2) and
+  every `satp` write flushes both TLBs entirely. ITLB 4 / DTLB 8 entries, round-robin.
+- **I34 (missing features):** no PMP (pmpcfg/pmpaddr read zero, `rv64mi-p-pmpaddr`
+  excluded), no Sstc (S-mode timers go through M: the `boot.S` capstone forwards MTIP as
+  STIP), no debug mode or triggers (tselect/tdata read zero), no Svnapot/Svpbmt/Svadu
+  controls, no `mstatus.FS` Clean tracking (any FP write makes it Dirty). Misaligned loads and
+  stores trap (ADR 0016; `rv64ui-*-ma_data` excluded) for M-mode firmware to emulate.
+- **I35 (verification gap):** as I26, interrupt timing comes from the RTL: the co-sim checks
+  that every interrupt the RTL takes was pending and enabled (the ISS then takes the
+  highest-priority one, and later retires compare), not that it was taken at the earliest legal
+  retire. Time-sensitive programs (cycle reads, timer
+  deltas) are only exact in co-sim; on the ISS alone time is the step count (`issplat`).
+- **I36 (verification gap):** the constrained-random RV64GC programs (`verif/crv/rvgen_gc.py`)
+  run one hart against combinational memory with stall bursts; there is no multi-hart LR/SC or
+  AMO contention, no self-modifying code beyond `fence.i` pulses, and the decoder fuzz never
+  emits FP load/store encodings with random fields.
