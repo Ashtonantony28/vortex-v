@@ -434,7 +434,6 @@ async def cosim_lockstep(dut, name, words, data=None, max_cycles=2000, mem_check
 
     retires, mem_rtl, state = await run_program(dut, words, max_cycles=max_cycles, data=data,
                                                 stall=stall)
-    assert state["tohost"] == 1, f"{name}: RTL tohost={state['tohost']} (expected PASS=1)"
 
     irqs = list(state["irqs"])
     for i, rtl_rec in enumerate(retires):
@@ -459,6 +458,10 @@ async def cosim_lockstep(dut, name, words, data=None, max_cycles=2000, mem_check
                 f"{name}[{i}] pc={iss_pc:#x} rd RTL=x{rtl_rec['rd']} ISS=x{iss_rd}"
             assert rtl_rec["data"] == iss_val, \
                 f"{name}[{i}] pc={iss_pc:#x} x{iss_rd} RTL={rtl_rec['data']:#x} ISS={iss_val:#x}"
+    # Checked after the walk, so a divergence is reported where it starts.
+    assert state["tohost"] == 1, \
+        f"{name}: RTL tohost={state['tohost']} (expected PASS=1); last retired pcs " \
+        f"{[hex(r['pc']) for r in retires[-12:]]}"
     assert not irqs, f"{name}: interrupt taken after the last retire"
     assert iss.halted, f"{name}: ISS did not reach the tohost store after {len(retires)} retires"
     assert iss.halt_code == (True, 0), f"{name}: ISS halt_code={iss.halt_code}"

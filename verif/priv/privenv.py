@@ -142,11 +142,13 @@ def build(src, extra_defines=None):
     elf = BUILD / f"{src.stem}.elf"
     binf = BUILD / f"{src.stem}.bin"
     defs = {**DEFINES, **(extra_defines or {})}
-    cmd = [GCC, "-march=rv64imac_zicsr_zifencei", "-mabi=lp64", "-static", "-mcmodel=medany",
+    cmd = [GCC, "-march=rv64imac_zicsr_zifencei", "-mabi=lp64", "-static", "-mcmodel=medany", "-mno-relax",
            "-nostdlib", "-nostartfiles", "-Wl,--no-warn-rwx-segments", f"-I{ENV}",
            f"-T{ENV / 'link.ld'}", *[f"-D{k}={v:#x}" for k, v in defs.items()],
            str(src), "-o", str(elf)]
-    subprocess.run(cmd, check=True, capture_output=True, text=True)
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f"assembling {src.name} failed:\n{r.stderr}")
     subprocess.run([OBJCOPY, "-O", "binary", str(elf), str(binf)], check=True,
                    capture_output=True, text=True)
     data = binf.read_bytes()

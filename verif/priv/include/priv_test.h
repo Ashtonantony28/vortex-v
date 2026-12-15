@@ -80,6 +80,14 @@
   li a7, REQ_M;                      \
   ecall
 
+// From user code running at the U alias: resume at the physical address in M
+#define GOTO_M_FROM_ALIAS(label)     \
+  la s9, label;                      \
+  li t1, U_ALIAS_OFF;                \
+  add s9, s9, t1;                    \
+  li a7, REQ_M;                      \
+  ecall
+
 #define TEST_BEGIN                   \
   .section .text.init;               \
   .globl _start;                     \

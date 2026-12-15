@@ -140,7 +140,10 @@ module vortex_core_priv
   assign fetch_pa   = itr_on ? XLEN'({i_ppn, fetch_va[PG_BITS-1:0]}) : fetch_va;
   assign imem_addr  = {fetch_pa[XLEN-1:2], 2'b00};
 
-  logic walk_fill, tlb_flush;
+  logic walk_fill, tlb_flush, walk_is_fetch;
+  // (Computed here, not in the port lists below: Icarus makes an implicit net of a
+  // package constant whose first use is inside a port connection.)
+  assign walk_is_fetch = (walk_acc == ACC_FETCH);
   logic [VPNW-1:0] walk_vpn;
   logic [PPNW-1:0] walk_ppn;
   logic [XLEN-1:0] fill_pte;          // the leaf as it now is in memory
@@ -164,7 +167,7 @@ module vortex_core_priv
     .x          (i_x),
     .u          (i_u),
     .d          (i_d),
-    .fill       (walk_fill && (walk_acc == ACC_FETCH)),
+    .fill       (walk_fill && walk_is_fetch),
     .fill_vpn   (walk_vpn),
     .fill_lvl   (walk_lvl),
     .fill_ppn   (walk_ppn),
@@ -385,7 +388,7 @@ module vortex_core_priv
     .x          (d_x),
     .u          (d_u),
     .d          (d_d),
-    .fill       (walk_fill && (walk_acc != ACC_FETCH)),
+    .fill       (walk_fill && !walk_is_fetch),
     .fill_vpn   (walk_vpn),
     .fill_lvl   (walk_lvl),
     .fill_ppn   (walk_ppn),
