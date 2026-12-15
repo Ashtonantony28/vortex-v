@@ -4,12 +4,26 @@ Any core with the docs/M1-INTERFACE-v1.md ports (vortex_core, and later
 vortex_ooo_core) can be driven by these helpers.
 """
 import os
+import random
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, FallingEdge, Timer
 
-from rvasm import EXTIRQ_ADDR, MASK64, MTIMECMP_ADDR, RESET_PC, TOHOST_ADDR
+from rvasm import (BUSERR_BASE, BUSERR_SIZE, EXTIRQ_ADDR, MASK64, MTIMECMP_ADDR, RESET_PC,
+                   TOHOST_ADDR)
+
+IRQ_MSIP_BIT, IRQ_MTIP_BIT, IRQ_SEIP_BIT, IRQ_MEIP_BIT = 3, 7, 9, 11
+
+
+def _priv():
+    """Is the toplevel a PRIV=1 build (ADR 0018)? Set by cores.build_and_test."""
+    return os.environ.get("VORTEX_PRIV") == "1"
+
+
+def bus_error(paddr):
+    """The harness bus's access-fault region (PRIV=1): shared with the ISS."""
+    return BUSERR_BASE <= paddr < BUSERR_BASE + BUSERR_SIZE
 
 # ===========================================================================
 # Memory model + run harness
@@ -72,6 +86,7 @@ def _mmio_store(state, addr, data):
         # bit 0 = the level now; bits 63:8 = n > 0 raises it again n cycles later,
         # like a device that interrupts on its own (the random programs use this)
         state["ext"] = data & 1
+        state["pins"] = (data >> 1) & 7          # PRIV=1: meip, seip, msip
         delay = (data & MASK64) >> 8
         state["ext_at"] = state["cycles"] + delay if delay else None
 
@@ -80,6 +95,9 @@ async def _mem_model(dut, mem, state):
     """Serve imem combinationally and handle the dmem port each cycle."""
     if os.environ.get("VORTEX_SYNC_MEM") == "1":
         await _mem_model_sync(dut, mem, state)
+        return
+    if _priv():
+        await _mem_model_m2(dut, mem, state)
         return
     dual_fetch = hasattr(dut, "imem_addr1")
     while not state["stop"]:
@@ -102,6 +120,86 @@ async def _mem_model(dut, mem, state):
                 _mmio_store(state, daddr, data)
             else:
                 dut.dmem_rdata.value = _rd_bytes(mem, daddr, nbytes)
+        await RisingEdge(dut.clk)
+
+
+def _dmem_snapshot(dut):
+    req = _safe_int(dut.dmem_req, 0)
+    if not req:
+        return (0,)
+    we = _safe_int(dut.dmem_we, 0)
+    return (1, we, _safe_int(dut.dmem_addr, 0), _safe_int(dut.dmem_size, 0),
+            _safe_int(dut.dmem_wdata, 0) if we else None)
+
+
+async def _mem_model_m2(dut, mem, state):
+    """Combinational memory with the M2 contract (docs/M2-INTERFACE.md, ADR 0018).
+
+    Accesses in the bus-error region answer imem_err / dmem_err (no write happens).
+    With state["stall_cfg"] = (seed, probability, max_len), random stall bursts of
+    1..max_len cycles start in any cycle. During a burst the instruction word is
+    garbage for a random number of leading cycles (an I-cache miss), then valid; the
+    data read data is garbage throughout; nothing is written. The harness checks the
+    contract: imem_addr/imem_req hold for the whole burst, and the data request,
+    once present with a valid instruction word, holds until the cycle stall drops,
+    which is the only cycle the access takes effect.
+    """
+    cfg = state.get("stall_cfg")
+    rng = random.Random(cfg[0]) if cfg else None
+    left = 0                 # stall cycles left in the current burst
+    garbage_i = 0            # leading cycles of the burst with a garbage instruction word
+    in_burst = False
+    snap_i = snap_d = None
+    while not state["stop"]:
+        await Timer(1, units="ns")
+        live = _safe_int(dut.rst_n, 0) == 1
+        iaddr = _safe_int(dut.imem_addr, RESET_PC)
+        ireq = _safe_int(dut.imem_req, 1)
+        if live:
+            _check_bus(dut, iaddr)
+        if live and rng is not None and not in_burst and rng.random() < cfg[1]:
+            left = rng.randint(1, cfg[2])
+            garbage_i = rng.randint(0, left)
+            in_burst = True
+            snap_i, snap_d = (iaddr, ireq), None
+            state["stall_cycles"] = state.get("stall_cycles", 0) + left
+        stalling = in_burst and left > 0
+        if in_burst:
+            if snap_i[1]:
+                assert (iaddr, ireq) == snap_i, \
+                    f"imem request changed during a stall: {snap_i} -> {(iaddr, ireq)}"
+            else:
+                snap_i = (iaddr, ireq)
+        word_ok = not (stalling and garbage_i > 0)
+        dut.imem_rdata.value = _rd_word(mem, iaddr) if word_ok else rng.getrandbits(32)
+        dut.imem_err.value = int(bool(live and ireq and not stalling and bus_error(iaddr)))
+        dut.stall.value = int(stalling)
+        await Timer(1, units="ns")
+        dsnap = _dmem_snapshot(dut)
+        if in_burst and word_ok:
+            if snap_d is None or not snap_d[0]:
+                snap_d = dsnap
+            else:
+                assert dsnap == snap_d, f"dmem request changed during a stall: {snap_d} -> {dsnap}"
+        dut.dmem_err.value = 0
+        if stalling:
+            dut.dmem_rdata.value = rng.getrandbits(64)
+            left -= 1
+            garbage_i = max(0, garbage_i - 1)
+        else:
+            in_burst = False
+            if live and dsnap[0]:
+                _, we, daddr, size, data = dsnap
+                nbytes = 1 << size
+                _check_bus(dut, 0, daddr, nbytes)
+                if bus_error(daddr):
+                    dut.dmem_err.value = 1
+                    dut.dmem_rdata.value = 0
+                elif we:
+                    _wr_bytes(mem, daddr, nbytes, data)
+                    _mmio_store(state, daddr, data)
+                else:
+                    dut.dmem_rdata.value = _rd_bytes(mem, daddr, nbytes)
         await RisingEdge(dut.clk)
 
 
@@ -144,7 +242,7 @@ async def _mem_model_sync(dut, mem, state):
             dut.dmem_rdata.value = nxt["d"]
 
 
-async def run_program(dut, words, max_cycles=2000, debug=False, data=None):
+async def run_program(dut, words, max_cycles=2000, debug=False, data=None, stall=None):
     """Reset, load `words` at RESET_PC, run until tohost halt. Returns (retires, mem, state).
 
     `data` optionally seeds the data region: list of (addr, nbytes, value).
@@ -163,12 +261,22 @@ async def run_program(dut, words, max_cycles=2000, debug=False, data=None):
 
     A fresh clock is started per call: cocotb cleans up scheduled coroutines
     between tests, so a shared clock would stop after the first test.
+
+    PRIV=1 builds (ADR 0018): mtime follows the cycle count; the timer drives
+    irq_mtip (irq_timer stays 0), bits 1-3 of the last EXTIRQ_ADDR store drive
+    irq_meip, irq_seip and irq_msip, and state["irqs"] records the mip pin bits.
+    `stall=(seed, probability, max_len)` injects random stall bursts (_mem_model_m2).
+    state["fencei"] counts fencei pulses.
     """
     clk_task = cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
     mem = _load_program(words, data=data)
     state = {"halt": False, "tohost": None, "stop": False, "mlstat_sat": 0, "cycles": 0,
-             "mtimecmp": MASK64, "ext": 0, "ext_at": None, "irqs": []}
+             "mtimecmp": MASK64, "ext": 0, "ext_at": None, "irqs": [], "pins": 0,
+             "stall_cfg": stall, "fencei": 0, "stall_cycles": 0}
     has_irq = hasattr(dut, "irq_timer")
+    has_m2 = hasattr(dut, "stall")              # docs/M2-INTERFACE.md ports
+    priv = _priv()
+    assert stall is None or priv, "stall injection needs a PRIV=1 build"
 
     # Assert reset and initialise memory inputs
     dut.rst_n.value = 0
@@ -177,7 +285,12 @@ async def run_program(dut, words, max_cycles=2000, debug=False, data=None):
     if has_irq:
         dut.irq_timer.value = 0
         dut.irq_ext.value = 0
+    if has_m2:
+        for sig in ("stall", "imem_err", "dmem_err", "mtime", "irq_msip", "irq_mtip",
+                    "irq_meip", "irq_seip"):
+            getattr(dut, sig).value = 0
     levels = (0, 0)                                  # (timer, ext) driven for this edge
+    pin_mip = 0                                      # PRIV=1: mip pin bits for this edge
     two_slots = hasattr(dut, "dbg1_retire_valid")    # M1-INTERFACE v1.1 second retire slot
     if two_slots:
         dut.imem_rdata1.value = 0
@@ -196,7 +309,7 @@ async def run_program(dut, words, max_cycles=2000, debug=False, data=None):
         state["cycles"] = cyc + 1
         if has_irq:
             if _safe_int(dut.dbg_irq, 0) == 1:     # taken before this cycle's retires
-                mip = (levels[0] << 7) | (levels[1] << 11)
+                mip = pin_mip if priv else (levels[0] << 7) | (levels[1] << 11)
                 state["irqs"].append((len(retires), mip))
                 if debug:
                     dut._log.info("interrupt taken after %d retires", len(retires))
@@ -204,8 +317,21 @@ async def run_program(dut, words, max_cycles=2000, debug=False, data=None):
                 state["ext"], state["ext_at"] = 1, None
             # The levels for the next edge: the SoC registers cycle >= mtimecmp.
             levels = (int(cyc >= state["mtimecmp"]), state["ext"])
-            dut.irq_timer.value = levels[0]
-            dut.irq_ext.value = levels[1]
+            if priv:
+                pins = state["pins"]
+                pin_mip = (levels[0] << IRQ_MTIP_BIT) | ((levels[1] | (pins & 1)) << IRQ_MEIP_BIT) \
+                    | (((pins >> 1) & 1) << IRQ_SEIP_BIT) | (((pins >> 2) & 1) << IRQ_MSIP_BIT)
+                dut.irq_mtip.value = levels[0]
+                dut.irq_ext.value = levels[1]
+                dut.irq_meip.value = pins & 1
+                dut.irq_seip.value = (pins >> 1) & 1
+                dut.irq_msip.value = (pins >> 2) & 1
+                dut.mtime.value = cyc
+            else:
+                dut.irq_timer.value = levels[0]
+                dut.irq_ext.value = levels[1]
+        if has_m2:
+            state["fencei"] += _safe_int(dut.fencei, 0)
         rv = _safe_int(dut.dbg_retire_valid, 0)
         if rv == 1:
             retires.append({
@@ -278,15 +404,20 @@ def _iss_take_irq(iss, name, i, mip):
     iss.take_interrupt(code)
 
 
-async def cosim_lockstep(dut, name, words, data=None, max_cycles=2000, mem_check=None):
+async def cosim_lockstep(dut, name, words, data=None, max_cycles=2000, mem_check=None,
+                         stall=None):
     """Run `words` on the RTL and compare every retired instruction with the ISS.
 
     Each RTL retire is matched by one ISS step on (pc, writeback-valid, rd, value).
     The run must end with a tohost PASS on both, with the same mlstat.SAT. If `mem_check=(base, nbytes)` is
     given, that memory region must also match byte-for-byte at the end, so wrong
-    stores are caught even if nothing reads them back.
+    stores are caught even if nothing reads them back. A list of such regions is
+    also accepted.
 
     Returns (retires, state, iss) for callers that want extra checks.
+
+    PRIV=1 builds are checked against the privileged ISS (model/iss/priv.py, ADR 0018),
+    which shares the harness's bus-error region; `stall` is passed to run_program.
     """
     iss_mod = _iss_module()
     mem_iss = iss_mod.Memory(base=RESET_PC)
@@ -294,9 +425,15 @@ async def cosim_lockstep(dut, name, words, data=None, max_cycles=2000, mem_check
     if data:
         for addr, nbytes, val in data:
             mem_iss.store(addr, nbytes, val)
-    iss = iss_mod.Hart(mem=mem_iss, reset_pc=RESET_PC, tohost_addr=TOHOST_ADDR, traps=True)
+    if _priv():
+        from model.iss.priv import PrivHart
+        iss = PrivHart(mem=mem_iss, reset_pc=RESET_PC, tohost_addr=TOHOST_ADDR,
+                       bus_error=bus_error)
+    else:
+        iss = iss_mod.Hart(mem=mem_iss, reset_pc=RESET_PC, tohost_addr=TOHOST_ADDR, traps=True)
 
-    retires, mem_rtl, state = await run_program(dut, words, max_cycles=max_cycles, data=data)
+    retires, mem_rtl, state = await run_program(dut, words, max_cycles=max_cycles, data=data,
+                                                stall=stall)
     assert state["tohost"] == 1, f"{name}: RTL tohost={state['tohost']} (expected PASS=1)"
 
     irqs = list(state["irqs"])
@@ -329,10 +466,11 @@ async def cosim_lockstep(dut, name, words, data=None, max_cycles=2000, mem_check
         f"{name}: mlstat.SAT RTL={state['mlstat_sat']} ISS={iss.mlstat & 1}"
 
     if mem_check is not None:
-        base, nbytes = mem_check
-        for off in range(nbytes):
-            a = base + off
-            r = mem_rtl.get(a, 0)
-            s = mem_iss.load(a, 1) & 0xFF
-            assert r == s, f"{name}: memory @{a:#x} RTL={r:#04x} ISS={s:#04x}"
+        regions = [mem_check] if isinstance(mem_check, tuple) else list(mem_check)
+        for base, nbytes in regions:
+            for off in range(nbytes):
+                a = base + off
+                r = mem_rtl.get(a, 0)
+                s = mem_iss.load(a, 1) & 0xFF
+                assert r == s, f"{name}: memory @{a:#x} RTL={r:#04x} ISS={s:#04x}"
     return retires, state, iss

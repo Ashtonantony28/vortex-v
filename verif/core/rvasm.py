@@ -13,6 +13,12 @@ TOHOST_ADDR = 0x8000_1000
 MTIMECMP_ADDR = 0x8000_1008
 # ... and an external interrupt line (ADR 0017): irq_ext follows bit 0 of the last store here.
 EXTIRQ_ADDR = 0x8000_1010   # harness irq_ext: bit 0 = level, bits 63:8 = re-raise after n cycles
+# PRIV=1 harness (ADR 0018): bits 1-3 of a store to EXTIRQ_ADDR drive irq_meip, irq_seip
+# and irq_msip; accesses to [BUSERR_BASE, BUSERR_BASE + BUSERR_SIZE) return an access
+# fault (imem_err / dmem_err), like an unmapped address on the SoC bus.
+EXTIRQ_MEIP, EXTIRQ_SEIP, EXTIRQ_MSIP = 1 << 1, 1 << 2, 1 << 3
+BUSERR_BASE = 0x6000_0000
+BUSERR_SIZE = 0x1000_0000
 DATA_BASE   = 0x8000_2000
 DATA_SIZE   = 0x1000        # data region [DATA_BASE, DATA_BASE+DATA_SIZE)
 CODE_LIMIT  = TOHOST_ADDR   # programs at RESET_PC must end below tohost

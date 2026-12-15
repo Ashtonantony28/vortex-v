@@ -206,5 +206,106 @@ package vortex_pkg;
         && !(writes && (csr[11:10] == 2'b11));
   endfunction
 
+  // ---------------------------------------------------------------------------
+  // Privileged architecture, Sv39, A and C (PRIV=1 build of vortex_core, ADR 0018)
+  // ---------------------------------------------------------------------------
+  // Only the PRIV=1 build uses these; a PRIV=0 lint must not flag them.
+  /* verilator lint_off UNUSEDPARAM */
+  localparam logic [6:0]  OPC_AMO        = 7'b0101111;
+  localparam logic [31:0] INST_SRET      = 32'h1020_0073;
+  localparam logic [6:0]  F7_SFENCE_VMA  = 7'b0001001;
+  // AMO funct5 (inst[31:27])
+  localparam logic [4:0]  AMO_LR   = 5'b00010;
+  localparam logic [4:0]  AMO_SC   = 5'b00011;
+  localparam logic [4:0]  AMO_SWAP = 5'b00001;
+  localparam logic [4:0]  AMO_ADD  = 5'b00000;
+  localparam logic [4:0]  AMO_XOR  = 5'b00100;
+  localparam logic [4:0]  AMO_AND  = 5'b01100;
+  localparam logic [4:0]  AMO_OR   = 5'b01000;
+  localparam logic [4:0]  AMO_MIN  = 5'b10000;
+  localparam logic [4:0]  AMO_MAX  = 5'b10100;
+  localparam logic [4:0]  AMO_MINU = 5'b11000;
+  localparam logic [4:0]  AMO_MAXU = 5'b11100;
+
+  // Privilege levels
+  localparam logic [1:0]  PRV_U = 2'd0;
+  localparam logic [1:0]  PRV_S = 2'd1;
+  localparam logic [1:0]  PRV_M = 2'd3;
+  // Memory access kinds (page-table walk, permission check, fault cause)
+  localparam logic [1:0]  ACC_FETCH = 2'd0;
+  localparam logic [1:0]  ACC_LOAD  = 2'd1;
+  localparam logic [1:0]  ACC_STORE = 2'd2;     // stores, SC and AMOs
+
+  // Supervisor and extra machine CSRs
+  localparam logic [11:0] CSR_SSTATUS    = 12'h100;
+  localparam logic [11:0] CSR_SIE        = 12'h104;
+  localparam logic [11:0] CSR_STVEC      = 12'h105;
+  localparam logic [11:0] CSR_SCOUNTEREN = 12'h106;
+  localparam logic [11:0] CSR_SENVCFG    = 12'h10A;
+  localparam logic [11:0] CSR_SSCRATCH   = 12'h140;
+  localparam logic [11:0] CSR_SEPC       = 12'h141;
+  localparam logic [11:0] CSR_SCAUSE     = 12'h142;
+  localparam logic [11:0] CSR_STVAL      = 12'h143;
+  localparam logic [11:0] CSR_SIP        = 12'h144;
+  localparam logic [11:0] CSR_SATP       = 12'h180;
+  localparam logic [11:0] CSR_MEDELEG    = 12'h302;
+  localparam logic [11:0] CSR_MIDELEG    = 12'h303;
+  localparam logic [11:0] CSR_MCOUNTEREN = 12'h306;
+  localparam logic [11:0] CSR_MENVCFG    = 12'h30A;
+  localparam logic [11:0] CSR_MCOUNTINHIBIT = 12'h320;
+  localparam logic [11:0] CSR_PMPCFG0    = 12'h3A0;
+  localparam logic [11:0] CSR_PMPCFG2    = 12'h3A2;
+  localparam logic [11:0] CSR_PMPADDR0   = 12'h3B0;   // .. 0x3BF
+  localparam logic [11:0] CSR_TIME       = 12'hC01;
+  localparam logic [11:0] CSR_MCONFIGPTR = 12'hF15;
+
+  // Exception causes added by S/U mode, paging and access faults
+  localparam logic [5:0]  EXC_FETCH_ACCESS = 6'd1;
+  localparam logic [5:0]  EXC_ILLEGAL      = 6'd2;
+  localparam logic [5:0]  EXC_BREAKPOINT   = 6'd3;
+  localparam logic [5:0]  EXC_LOAD_MISALIGNED  = 6'd4;
+  localparam logic [5:0]  EXC_LOAD_ACCESS  = 6'd5;
+  localparam logic [5:0]  EXC_STORE_MISALIGNED = 6'd6;
+  localparam logic [5:0]  EXC_STORE_ACCESS = 6'd7;
+  localparam logic [5:0]  EXC_ECALL_U      = 6'd8;     // + privilege level
+  localparam logic [5:0]  EXC_FETCH_PAGE   = 6'd12;
+  localparam logic [5:0]  EXC_LOAD_PAGE    = 6'd13;
+  localparam logic [5:0]  EXC_STORE_PAGE   = 6'd15;
+  // Interrupt codes (also the mip/mie bit positions)
+  localparam int unsigned IRQ_S_SOFT  = 1;
+  localparam int unsigned IRQ_M_SOFT  = 3;
+  localparam int unsigned IRQ_S_TIMER = 5;
+  localparam int unsigned IRQ_S_EXT   = 9;
+
+  // mstatus bit positions
+  localparam int unsigned MSTATUS_SIE_BIT  = 1;
+  localparam int unsigned MSTATUS_SPIE_BIT = 5;
+  localparam int unsigned MSTATUS_SPP_BIT  = 8;
+  localparam int unsigned MSTATUS_MPP_LO   = 11;
+  localparam int unsigned MSTATUS_MPRV_BIT = 17;
+  localparam int unsigned MSTATUS_SUM_BIT  = 18;
+  localparam int unsigned MSTATUS_MXR_BIT  = 19;
+  localparam int unsigned MSTATUS_TVM_BIT  = 20;
+  localparam int unsigned MSTATUS_TW_BIT   = 21;
+  localparam int unsigned MSTATUS_TSR_BIT  = 22;
+  localparam logic [63:0] MSTATUS_UXL_SXL  = (64'd2 << 32) | (64'd2 << 34);  // both 64-bit
+  // misa of the PRIV=1 hart: RV64 I M A C S U and X (Xmlacc); F and D join with the FPU.
+  localparam logic [63:0] MISA_PRIV_VALUE  = (64'd2 << 62) | (64'd1 << 0) | (64'd1 << 2)
+                                           | (64'd1 << 8) | (64'd1 << 12) | (64'd1 << 18)
+                                           | (64'd1 << 20) | (64'd1 << 23);
+  // Sv39 page-table entry bits
+  localparam int unsigned PTE_V = 0;
+  localparam int unsigned PTE_R = 1;
+  localparam int unsigned PTE_W = 2;
+  localparam int unsigned PTE_X = 3;
+  localparam int unsigned PTE_U = 4;
+  localparam int unsigned PTE_A = 6;
+  localparam int unsigned PTE_D = 7;
+  localparam logic [3:0]  SATP_MODE_BARE = 4'd0;
+  localparam logic [3:0]  SATP_MODE_SV39 = 4'd8;
+  localparam int unsigned PPNW = 44;           // Sv39 physical page number width
+  localparam int unsigned VPNW = 27;           // Sv39 virtual page number width
+  /* verilator lint_on UNUSEDPARAM */
+
 endpackage : vortex_pkg
 `endif

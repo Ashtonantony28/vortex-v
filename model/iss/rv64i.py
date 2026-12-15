@@ -239,6 +239,9 @@ class Hart:
         # Co-sim hook: the RTL's value for this step's read of a CSR the ISS cannot
         # predict (mcycle/cycle, and mip, whose MTIP bit follows the SoC timer).
         self.read_override: int | None = None
+        # Instruction length in bytes of the instruction being executed: 4 here; the
+        # privileged hart (model/iss/priv.py, ADR 0018) sets 2 for compressed ones.
+        self.ilen = 4
         self.reset()
 
     def reset(self) -> None:
@@ -410,6 +413,15 @@ class Hart:
         if self.traps and (addr & (size - 1)):
             raise Misaligned(cause, addr)
 
+    # Data-memory hooks: the privileged hart translates and checks the address.
+    def _mem_load(self, addr: int, size: int) -> int:
+        return self.mem.load(addr, size)
+
+    def _mem_store(self, addr: int, size: int, data: int) -> int:
+        """Store; returns the physical address written."""
+        self.mem.store(addr, size, data)
+        return addr
+
     def pending_interrupt(self, mip: int) -> int | None:
         """The interrupt the hart takes with these mip levels, or None: enabled by
         mstatus.MIE and mie, external (11) before timer (7)."""
@@ -510,7 +522,7 @@ class Hart:
         rs2 = (inst >> 20) & 0x1F
         funct7 = (inst >> 25) & 0x7F
 
-        next_pc = u64(pc + 4)
+        next_pc = u64(pc + self.ilen)
         wrote_rd = False
         rd_val = 0
 
@@ -565,7 +577,7 @@ class Hart:
             size, signed = _LOADS[funct3]
             addr = u64(self.rd_reg(rs1) + self._imm_i(inst))
             self._check_addr(addr, size, CAUSE_MISALIGNED_LOAD)
-            raw = self.mem.load(addr, size)
+            raw = self._mem_load(addr, size)
             rd_val = sext(raw, size * 8) if signed else u64(raw)
             wrote_rd = True
 
@@ -576,7 +588,7 @@ class Hart:
             addr = u64(self.rd_reg(rs1) + self._imm_s(inst))
             self._check_addr(addr, size, CAUSE_MISALIGNED_STORE)
             data = self.rd_reg(rs2) & ((1 << (8 * size)) - 1)
-            self.mem.store(addr, size, data)
+            addr = self._mem_store(addr, size, data)       # the physical address
             rec["mem_write"] = (addr, size, data)
             # tohost watcher
             if addr == self.tohost_addr:

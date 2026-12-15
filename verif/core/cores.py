@@ -32,6 +32,18 @@ CORE_CONFIGS = {
 }
 CORES = tuple(CORE_CONFIGS)
 
+# The OS-capable in-order hart (ADR 0018): vortex_core with PRIV=1 (M/S/U, Sv39, A, C and
+# the M2 memory contract). Kept out of CORE_CONFIGS: the M-mode suites that iterate it
+# assume the M1 architecture (no C: 2-byte jump targets trap there). The suites that
+# apply to it name it explicitly; build_and_test accepts names from either table.
+PRIV_CONFIGS = {
+    "vortex_core_priv": ("vortex_core", {"PRIV": 1}),
+    "vortex_core_priv_tlb1": ("vortex_core", {"PRIV": 1, "ITLB_ENTRIES": 1,
+                                              "DTLB_ENTRIES": 1}),
+}
+PRIV_CORES = tuple(PRIV_CONFIGS)
+ALL_CONFIGS = {**CORE_CONFIGS, **PRIV_CONFIGS}
+
 
 def rtl_sources():
     """RTL sources from rtl/core/files.f, the list lint also uses."""
@@ -50,7 +62,7 @@ def build_and_test(config, test_module, test_dir, extra_pythonpath=(), env=None)
     except ImportError:  # older cocotb
         from cocotb.runner import get_runner
 
-    toplevel, parameters = CORE_CONFIGS[config]
+    toplevel, parameters = ALL_CONFIGS[config]
     test_dir = Path(test_dir)
     build_dir = test_dir / "sim_build" / config
     paths = [str(test_dir), str(Path(__file__).parent), *map(str, extra_pythonpath)]
@@ -59,6 +71,8 @@ def build_and_test(config, test_module, test_dir, extra_pythonpath=(), env=None)
         os.environ[k] = v
     # The harness serves memory with one cycle of read latency for SYNC_MEM cores.
     os.environ["VORTEX_SYNC_MEM"] = str(parameters.get("SYNC_MEM", 0))
+    # The co-sim uses the privileged ISS (model/iss/priv.py) for PRIV=1 builds.
+    os.environ["VORTEX_PRIV"] = str(parameters.get("PRIV", 0))
 
     runner = get_runner(os.getenv("SIM", "icarus"))
     runner.build(sources=rtl_sources(), hdl_toplevel=toplevel, build_dir=str(build_dir),
