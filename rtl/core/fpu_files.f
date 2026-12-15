@@ -1,0 +1,10 @@
+rtl/core/vortex_fpu_pkg.sv
+rtl/core/vortex_fpu_lzc.sv
+rtl/core/vortex_fpu_classify.sv
+rtl/core/vortex_fpu_prenorm.sv
+rtl/core/vortex_fpu_norm.sv
+rtl/core/vortex_fpu_round.sv
+rtl/core/vortex_fpu_f2i.sv
+rtl/core/vortex_fpu_misc.sv
+rtl/core/vortex_fpu_fma_add.sv
+rtl/core/vortex_fpu.sv
