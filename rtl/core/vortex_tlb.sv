@@ -51,15 +51,22 @@ module vortex_tlb
   endfunction
 
   // ---- Lookup ----
-  logic [IW-1:0] hit_idx;
+  // Match vectors first, then a priority pick that never reads its own outputs
+  // (Icarus re-triggers an always_comb that reads a variable it assigns).
+  logic [ENTRIES-1:0] lk_match, fl_match;
   always_comb begin
-    hit     = 1'b0;
-    hit_idx = '0;
     for (int unsigned i = 0; i < ENTRIES; i++) begin
-      if (valid[i] && match(vpn, e_vpn[i], e_lvl[i]) && !hit) begin
-        hit     = 1'b1;
-        hit_idx = IW'(i);
-      end
+      lk_match[i] = valid[i] && match(vpn, e_vpn[i], e_lvl[i]);
+      fl_match[i] = valid[i] && match(fill_vpn, e_vpn[i], e_lvl[i]);
+    end
+  end
+
+  logic [IW-1:0] hit_idx;
+  assign hit = |lk_match;
+  always_comb begin
+    hit_idx = '0;
+    for (int i = int'(ENTRIES) - 1; i >= 0; i--) begin
+      if (lk_match[i]) hit_idx = IW'(i);       // the lowest matching index wins
     end
   end
 
@@ -83,14 +90,11 @@ module vortex_tlb
   // ---- Fill target ----
   logic          fmatch;
   logic [IW-1:0] fidx;
+  assign fmatch = |fl_match;
   always_comb begin
-    fmatch = 1'b0;
-    fidx   = victim;
-    for (int unsigned i = 0; i < ENTRIES; i++) begin
-      if (valid[i] && match(fill_vpn, e_vpn[i], e_lvl[i]) && !fmatch) begin
-        fmatch = 1'b1;
-        fidx   = IW'(i);
-      end
+    fidx = victim;
+    for (int i = int'(ENTRIES) - 1; i >= 0; i--) begin
+      if (fl_match[i]) fidx = IW'(i);
     end
   end
 

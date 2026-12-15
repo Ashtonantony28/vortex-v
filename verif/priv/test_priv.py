@@ -31,7 +31,7 @@ from cores import PRIV_CORES, build_and_test  # noqa: E402
 
 NAMES = [p.stem for p in privenv.sources()]
 MAX_ISS_STEPS = 200_000
-MAX_RTL_CYCLES = 200_000
+MAX_RTL_CYCLES = int(os.environ.get("VORTEX_PRIV_MAX_CYCLES", "200000"))
 STALL = (2024, 0.25, 4)              # seed, burst probability per cycle, longest burst
 # Memory compared RTL vs ISS at the end: the tables (A/D updates) and the test pages.
 MEM_CHECKS = [(privenv.PT_ROOT, 3 * 4096), (privenv.PG_PA, privenv.N_PAGES * 4096)]
@@ -51,15 +51,10 @@ def images():
 
 
 def run_iss(words, max_steps=MAX_ISS_STEPS):
-    from harness import bus_error
-    from model.iss.priv import PrivHart
-    from model.iss.rv64i import Memory
-    mem = Memory(base=privenv.RESET_PC)
-    mem.load_words(words, base=privenv.RESET_PC)
-    for addr, n, v in privenv.standard_map():
-        mem.store(addr, n, v)
-    hart = PrivHart(mem=mem, reset_pc=privenv.RESET_PC, bus_error=bus_error)
-    return hart.run(max_steps=max_steps), hart
+    """On the ISS alone, with the harness devices (verif/core/issplat.py)."""
+    import issplat
+    hart = issplat.make_hart(words=words, data=privenv.standard_map(), fpu=True)
+    return issplat.run_iss(hart, max_steps), hart
 
 
 @pytest.mark.parametrize("name", NAMES)

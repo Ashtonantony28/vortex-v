@@ -10,8 +10,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, FallingEdge, Timer
 
-from rvasm import (BUSERR_BASE, BUSERR_SIZE, EXTIRQ_ADDR, MASK64, MTIMECMP_ADDR, RESET_PC,
-                   TOHOST_ADDR)
+from rvasm import EXTIRQ_ADDR, MASK64, MTIMECMP_ADDR, RESET_PC, TOHOST_ADDR
 
 IRQ_MSIP_BIT, IRQ_MTIP_BIT, IRQ_SEIP_BIT, IRQ_MEIP_BIT = 3, 7, 9, 11
 
@@ -21,9 +20,7 @@ def _priv():
     return os.environ.get("VORTEX_PRIV") == "1"
 
 
-def bus_error(paddr):
-    """The harness bus's access-fault region (PRIV=1): shared with the ISS."""
-    return BUSERR_BASE <= paddr < BUSERR_BASE + BUSERR_SIZE
+from issplat import bus_error  # noqa: E402,F401  (the access-fault region, shared with the ISS)
 
 # ===========================================================================
 # Memory model + run harness

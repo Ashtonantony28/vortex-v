@@ -4,6 +4,7 @@
 TEST_BEGIN
   # --- identification and fixed CSRs ---
   csrr t0, misa
+  andi t0, t0, ~0x28                    # F and D are there with FPU=1 (fp.S checks them)
   li t1, (2 << 62) | (1 << 0) | (1 << 2) | (1 << 8) | (1 << 12) | (1 << 18) | (1 << 20) | (1 << 23)
   CHECKR(1, t0, t1)
   csrr t0, mhartid

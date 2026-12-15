@@ -21,6 +21,7 @@ match it whenever software follows the spec (sfence.vma after changing a PTE).
 """
 from __future__ import annotations
 
+from .. import fpu_model as fpm
 from .rv64i import (CAUSE_ILLEGAL, CAUSE_INTERRUPT, CSR_CYCLE, CSR_INSTRET, CSR_MCAUSE,
                     CSR_MCYCLE, CSR_MEPC, CSR_MHARTID, CSR_MIE, CSR_MINSTRET, CSR_MIP,
                     CSR_MISA, CSR_MLCFG, CSR_MLSTAT, CSR_MSCRATCH, CSR_MSTATUS, CSR_MTVAL,
@@ -82,6 +83,15 @@ MSTATUS_WMASK = (MS_SIE | MS_MIE | MS_SPIE | MS_MPIE | MS_SPP | MS_MPP | MS_MPRV
                  | MS_MXR | MS_TVM | MS_TW | MS_TSR)
 SSTATUS_WMASK = MS_SIE | MS_SPIE | MS_SPP | MS_SUM | MS_MXR
 SSTATUS_RMASK = SSTATUS_WMASK | (3 << 32)
+# F/D (ADR 0019): mstatus.FS (Off/Initial/Clean/Dirty) and SD = (FS == Dirty)
+MS_FS_SHIFT = 13
+MS_FS = 3 << MS_FS_SHIFT
+MS_SD = 1 << 63
+CSR_FFLAGS, CSR_FRM, CSR_FCSR = 0x001, 0x002, 0x003
+FP_CSRS = (CSR_FFLAGS, CSR_FRM, CSR_FCSR)
+MISA_FD = (1 << 3) | (1 << 5)
+FP_OPCODES = (fpm.OPC_LOAD_FP, fpm.OPC_STORE_FP, fpm.OPC_FMADD, fpm.OPC_FMSUB,
+              fpm.OPC_FNMSUB, fpm.OPC_FNMADD, fpm.OPC_OP_FP)
 MEDELEG_WMASK = 0xB3FF
 COUNTEREN_WMASK = 0b111
 MISA_PRIV = (2 << 62) | (1 << 0) | (1 << 2) | (1 << 8) | (1 << 12) | (1 << 18) | (1 << 20) \
@@ -138,9 +148,10 @@ def _sx(v: int, bits: int) -> int:
     return v - (1 << bits) if v >> (bits - 1) else v
 
 
-def expand_rvc(c: int) -> int:
+def expand_rvc(c: int, fp: bool = False) -> int:
     """Expand a 16-bit RV64C instruction to its 32-bit equivalent, or raise
-    IllegalInstruction (reserved encodings; the FP loads/stores, no FPU yet)."""
+    IllegalInstruction (reserved encodings; the FP loads/stores unless `fp`: C.FLD,
+    C.FSD, C.FLDSP and C.FSDSP expand to FLD/FSD, ADR 0019)."""
     op, f3 = c & 3, _bits(c, 15, 13)
     rd = _bits(c, 11, 7)
     rs2 = _bits(c, 6, 2)
@@ -168,6 +179,10 @@ def expand_rvc(c: int) -> int:
             return _s(lw_off, rs2p, rs1p, 2, 0x23)
         if f3 == 7:
             return _s(ld_off, rs2p, rs1p, 3, 0x23)
+        if fp and f3 == 1:
+            return _i(ld_off, rs1p, 3, rdp, 0x07)                  # c.fld
+        if fp and f3 == 5:
+            return _s(ld_off, rs2p, rs1p, 3, 0x27)                 # c.fsd
         ill("reserved or FP quadrant-0 encoding")
     if op == 1:
         if f3 == 0:
@@ -244,6 +259,12 @@ def expand_rvc(c: int) -> int:
     if f3 == 7:
         imm = (_bits(c, 9, 7) << 6) | (_bits(c, 12, 10) << 3)
         return _s(imm, rs2, 2, 3, 0x23)
+    if fp and f3 == 1:
+        imm = (_bits(c, 4, 2) << 6) | (_bits(c, 12, 12) << 5) | (_bits(c, 6, 5) << 3)
+        return _i(imm, 2, 3, rd, 0x07)                             # c.fldsp
+    if fp and f3 == 5:
+        imm = (_bits(c, 9, 7) << 6) | (_bits(c, 12, 10) << 3)
+        return _s(imm, rs2, 2, 3, 0x27)                            # c.fsdsp
     ill("FP quadrant-2 encoding")
     return 0  # unreachable
 
@@ -251,11 +272,16 @@ def expand_rvc(c: int) -> int:
 # --- The hart ----------------------------------------------------------------
 
 class PrivHart(Hart):
-    """RV64IMAC + Xmlacc hart with M/S/U and Sv39 (vortex_core PRIV=1)."""
+    """RV64IMAC + Xmlacc hart with M/S/U and Sv39 (vortex_core PRIV=1); with
+    `fpu=True` also F and D, i.e. RV64GC (vortex_core PRIV=1 FPU=1, ADR 0019):
+    f0-f31, fcsr, mstatus.FS/SD, every FP result from model/fpu_model.py."""
 
     def __init__(self, mem=None, reset_pc: int = RESET_PC, tohost_addr: int = TOHOST_ADDR,
-                 hartid: int = 0, bus_error=None):
+                 hartid: int = 0, bus_error=None, fpu: bool = False):
         self.hartid = hartid
+        self.fpu = fpu
+        self.ms_wmask = MSTATUS_WMASK | (MS_FS if fpu else 0)
+        self.ss_wmask = SSTATUS_WMASK | (MS_FS if fpu else 0)
         self.bus_error = bus_error or (lambda pa: False)
         super().__init__(mem=mem, reset_pc=reset_pc, tohost_addr=tohost_addr,
                          ecall_halts=False, traps=True)
@@ -270,6 +296,8 @@ class PrivHart(Hart):
         self.satp = 0
         self.mcounteren = self.scounteren = 0
         self.resv: int | None = None
+        self.f = [0] * 32                          # FP registers (raw 64-bit, NaN-boxed singles)
+        self.fcsr = 0                              # frm << 5 | fflags
         self.pins = 0                              # pin bits of mip for interrupt checks
 
     # -- address translation -------------------------------------------------
@@ -358,7 +386,7 @@ class PrivHart(Hart):
                 self.ilen, inst = 4, raw
             else:
                 self.ilen = 2
-                inst = expand_rvc(raw)
+                inst = expand_rvc(raw, self.fpu and bool(self.mstatus & MS_FS))
             return self._exec(pc, inst)
         except IllegalInstruction:
             return self._trap(pc, raw, CAUSE_ILLEGAL, raw)
@@ -410,7 +438,14 @@ class PrivHart(Hart):
         return None
 
     # -- CSRs ------------------------------------------------------------------
+    def _status(self) -> int:
+        """mstatus as read: UXL/SXL, and SD when FS is Dirty."""
+        v = self.mstatus | MS_UXL_SXL
+        return v | MS_SD if (v & MS_FS) == MS_FS else v
+
     def _csr_ok(self, csr: int, writes: bool) -> bool:
+        if csr in FP_CSRS:
+            return self.fpu and bool(self.mstatus & MS_FS)
         if not csr_exists(csr) or ((csr >> 8) & 3) > self.priv:
             return False
         if writes and (csr >> 10) == 3:
@@ -432,13 +467,19 @@ class PrivHart(Hart):
             v = self.mip(pins)
             return v & self.mideleg if csr == CSR_SIP else v
         if csr == CSR_TIME:
-            return 0 if ov is None else u64(ov)
+            return self.mcycle if ov is None else u64(ov)
         if csr == CSR_MSTATUS:
-            return self.mstatus | MS_UXL_SXL
+            return self._status()
         if csr == CSR_SSTATUS:
-            return (self.mstatus | MS_UXL_SXL) & SSTATUS_RMASK
+            return self._status() & (SSTATUS_RMASK | MS_FS | MS_SD)
         if csr == CSR_MISA:
-            return MISA_PRIV
+            return MISA_PRIV | (MISA_FD if self.fpu else 0)
+        if csr == CSR_FFLAGS:
+            return self.fcsr & 0x1F
+        if csr == CSR_FRM:
+            return self.fcsr >> 5
+        if csr == CSR_FCSR:
+            return self.fcsr
         if csr == CSR_SIE:
             return self.mie & self.mideleg
         simple = {CSR_STVEC: self.stvec, CSR_SCOUNTEREN: self.scounteren,
@@ -461,13 +502,21 @@ class PrivHart(Hart):
         if csr == CSR_MLSTAT:
             return super()._csr_write(csr, op, src, old)
         new = {0b01: src, 0b10: old | src, 0b11: old & ~src}[op] & MASK64
-        if csr == CSR_MSTATUS:
-            v = new & MSTATUS_WMASK
+        if csr in FP_CSRS:                            # any write makes FS Dirty
+            if csr == CSR_FFLAGS:
+                self.fcsr = (self.fcsr & 0xE0) | (new & 0x1F)
+            elif csr == CSR_FRM:
+                self.fcsr = (self.fcsr & 0x1F) | ((new & 7) << 5)
+            else:
+                self.fcsr = new & 0xFF
+            self.mstatus |= MS_FS
+        elif csr == CSR_MSTATUS:
+            v = new & self.ms_wmask
             if (v & MS_MPP) == (2 << MS_MPP_SHIFT):
                 v &= ~MS_MPP                           # WARL: reserved MPP=2 -> U
             self.mstatus = v
         elif csr == CSR_SSTATUS:
-            self.mstatus = (self.mstatus & ~SSTATUS_WMASK) | (new & SSTATUS_WMASK)
+            self.mstatus = (self.mstatus & ~self.ss_wmask) | (new & self.ss_wmask)
         elif csr == CSR_MIE:
             self.mie = new & (S_IRQS | M_IRQS)
         elif csr == CSR_SIE:
@@ -528,7 +577,50 @@ class PrivHart(Hart):
             return self._amo(pc, inst)
         if opcode == 0x73:
             return self._system(pc, inst)
+        if opcode in FP_OPCODES:
+            return self._fp(pc, inst)
         return super()._exec(pc, inst)
+
+    # -- F and D (ADR 0019) ----------------------------------------------------
+    def _done_f(self, pc: int, inst: int, rd: int, val: int) -> dict:
+        """Retire an instruction that writes f[rd] (FS becomes Dirty)."""
+        rec = self._done(pc, inst, None, 0, u64(pc + self.ilen))
+        self.f[rd] = val & MASK64
+        self.mstatus |= MS_FS
+        rec.update(rd=rd, rd_val=val & MASK64, rd_fp=True)
+        return rec
+
+    def _fp(self, pc: int, inst: int) -> dict:
+        d = fpm.decode_fp(inst) if self.fpu and self.mstatus & MS_FS else None
+        if d is None:
+            raise IllegalInstruction(f"FP 0x{inst:08x} (no FPU, FS = Off, or not F/D)")
+        op, fmt, rd = d["op"], d["fmt"], d["rd"]
+        nxt = u64(pc + self.ilen)
+        if isinstance(op, str):                                   # FLW FLD FSW FSD
+            size = 4 if fmt == fpm.FMT_S else 8
+            if op[1] == "L":
+                addr = u64(self.rd_reg(d["rs1"]) + self._imm_i(inst))
+                self._check_addr(addr, size, EXC_LOAD_MISALIGNED)
+                raw = self._mem_load(addr, size)
+                return self._done_f(pc, inst, rd, fpm.box(fmt, raw))   # FLW NaN-boxes
+            addr = u64(self.rd_reg(d["rs1"]) + self._imm_s(inst))
+            self._check_addr(addr, size, EXC_STORE_MISALIGNED)
+            data = self.f[d["rs2"]] & ((1 << (8 * size)) - 1)     # FSW: low word, no box check
+            pa = self._mem_store(addr, size, data)
+            rec = self._done(pc, inst, None, 0, nxt, mem_write=(pa, size, data))
+            self._tohost(pa, data, rec)
+            return rec
+        frm = self.fcsr >> 5
+        if fpm.uses_rm(op) and (frm if d["rm"] == fpm.RM_DYN else d["rm"]) > fpm.RM_RMM:
+            raise IllegalInstruction(f"FP 0x{inst:08x}: reserved rounding mode")
+        a = self.rd_reg(d["rs1"]) if d["rs1_int"] else self.f[d["rs1"]]
+        res, flags = fpm.fpu_exec(op, fmt, d["rm"], a, self.f[d["rs2"]], self.f[d["rs3"]], frm)
+        if flags:                                                 # accrued flags: Dirty
+            self.fcsr |= flags
+            self.mstatus |= MS_FS
+        if d["rd_int"]:
+            return self._done(pc, inst, rd, res, nxt)
+        return self._done_f(pc, inst, rd, res)
 
     def _system(self, pc: int, inst: int) -> dict:
         f3 = (inst >> 12) & 7
