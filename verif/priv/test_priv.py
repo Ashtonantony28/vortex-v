@@ -27,9 +27,10 @@ for _p in (str(HERE), str(CORE_DIR), str(ROOT)):
         sys.path.insert(0, _p)
 
 import privenv  # noqa: E402
-from cores import PRIV_CORES, build_and_test  # noqa: E402
+from cores import FPU_CORES, PRIV_CORES, build_and_test  # noqa: E402
 
 NAMES = [p.stem for p in privenv.sources()]
+FP_NAMES = {"fp"}                    # need F/D: run on the FPU=1 configurations only
 MAX_ISS_STEPS = 200_000
 MAX_RTL_CYCLES = int(os.environ.get("VORTEX_PRIV_MAX_CYCLES", "200000"))
 STALL = (2024, 0.25, 4)              # seed, burst probability per cycle, longest burst
@@ -104,6 +105,7 @@ if cocotb is not None:
 
 @pytest.mark.parametrize("toplevel", PRIV_CORES)
 def test_rtl(images, toplevel):
+    names = [n for n in images if toplevel in FPU_CORES or n not in FP_NAMES]
     build_and_test(toplevel, "test_priv", HERE, extra_pythonpath=[CORE_DIR, ROOT],
-                   env={"VORTEX_PRIV_TESTS": ",".join(images),
-                        "VORTEX_PRIV_STALL": "0,1" if toplevel == "vortex_core_priv" else "0"})
+                   env={"VORTEX_PRIV_TESTS": ",".join(names),
+                        "VORTEX_PRIV_STALL": "0" if toplevel.endswith("tlb1") else "0,1"})

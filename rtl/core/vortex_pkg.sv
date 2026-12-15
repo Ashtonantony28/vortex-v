@@ -293,6 +293,17 @@ package vortex_pkg;
   localparam logic [63:0] MISA_PRIV_VALUE  = (64'd2 << 62) | (64'd1 << 0) | (64'd1 << 2)
                                            | (64'd1 << 8) | (64'd1 << 12) | (64'd1 << 18)
                                            | (64'd1 << 20) | (64'd1 << 23);
+  // F/D on the PRIV=1 hart (FPU=1, ADR 0019)
+  localparam logic [63:0] MISA_FD_BITS     = (64'd1 << 3) | (64'd1 << 5);
+  localparam int unsigned MSTATUS_FS_LO    = 13;    // FS[1:0]: Off, Initial, Clean, Dirty
+  localparam int unsigned MSTATUS_SD_BIT   = 63;    // SD = (FS == Dirty)
+  localparam logic [1:0]  FS_OFF           = 2'b00;
+  localparam logic [1:0]  FS_DIRTY         = 2'b11;
+  localparam logic [11:0] CSR_FFLAGS       = 12'h001;
+  localparam logic [11:0] CSR_FRM          = 12'h002;
+  localparam logic [11:0] CSR_FCSR         = 12'h003;
+  localparam int unsigned FFLAGS_BITS      = 5;
+  localparam int unsigned FRM_BITS         = 3;
   // Sv39 page-table entry bits
   localparam int unsigned PTE_V = 0;
   localparam int unsigned PTE_R = 1;

@@ -25,8 +25,13 @@
 // Stall contract (M2): while `stall` is high nothing changes (mcycle still counts)
 // and the request outputs hold; see docs/M2-INTERFACE.md for the full contract.
 //
-// FPU hook (ADR 0018): F/D opcodes (LOAD-FP, STORE-FP, OP-FP, FMADD..FNMADD) and
-// C.FLD/C.FSD/C.FLDSP/C.FSDSP decode as illegal; vortex_fpu attaches at `fp_op`.
+// F and D (FPU = 1, ADR 0019): a 32 x 64 FP register file, fcsr and mstatus.FS in
+// the CSR file, FLW/FLD/FSW/FSD (and C.FLD/C.FSD/C.FLDSP/C.FSDSP) through the same
+// data path as the integer loads and stores, and every other F/D instruction in
+// the sequential vortex_fpu: issued in its first cycle, the core waits (like the
+// divider, no interrupt once issued) until the unit presents the result, then
+// writes x[rd] or f[rd], accrues the flags and retires. With FPU = 0, or with
+// mstatus.FS = Off, every F/D encoding is an illegal instruction.
 `ifndef VORTEX_CORE_PRIV_SV
 `define VORTEX_CORE_PRIV_SV
 module vortex_core_priv
@@ -37,7 +42,9 @@ module vortex_core_priv
   parameter logic [XLEN-1:0]  TOHOST_ADDR  = 64'h8000_1000,
   parameter int unsigned      HARTID       = 0,
   parameter int unsigned      ITLB_ENTRIES = 4,
-  parameter int unsigned      DTLB_ENTRIES = 8
+  parameter int unsigned      DTLB_ENTRIES = 8,
+  parameter bit               FPU          = 1'b0,   // F and D (ADR 0019)
+  parameter int unsigned      FPU_MUL_DIGIT_W = 4    // vortex_fpu multiplier bits per cycle
 ) (
   input  logic              clk,
   input  logic              rst_n,
@@ -73,7 +80,9 @@ module vortex_core_priv
   output logic [XLEN-1:0]   dbg_wb_data,
   output logic              dbg_mlstat_sat,
   output logic              dbg_irq,
-  output logic [1:0]        dbg_priv
+  output logic [1:0]        dbg_priv,
+  output logic              dbg_wb_fp,       // the reported write-back went to f[dbg_wb_rd]
+  output logic [FFLAGS_BITS-1:0] dbg_fflags  // fcsr.fflags
 );
   localparam logic [6:0] OPC_LOAD_FP  = 7'b0000111;
   localparam logic [6:0] OPC_STORE_FP = 7'b0100111;
@@ -186,7 +195,7 @@ module vortex_core_priv
   assign straddle = !fphase && pc[1] && !is_c;
   assign inst_raw = fphase ? {imem_rdata[15:0], fhalf} : imem_rdata;
 
-  vortex_rvc_expand #(.FP_EN(1'b0)) u_rvc (
+  vortex_rvc_expand #(.FP_EN(FPU)) u_rvc (
     .c       (half0),
     .inst    (c_inst),
     .illegal (c_illegal)
@@ -267,7 +276,7 @@ module vortex_core_priv
   assign is_system  = (opc == OPC_SYSTEM);
   assign is_amo_opc = (opc == OPC_AMO);
   assign is_fencei  = (opc == OPC_MISC_MEM) && (f3 == F3_FENCEI);
-  // FPU hook: these opcodes become legal when vortex_fpu is integrated (ADR 0018).
+  // F/D major opcodes: decoded by vortex_fpu_decode below when FPU = 1.
   assign fp_op      = (opc == OPC_LOAD_FP) || (opc == OPC_STORE_FP) || (opc == OPC_OP_FP)
                    || (opc == OPC_FMADD) || (opc == OPC_FMSUB) || (opc == OPC_FNMSUB)
                    || (opc == OPC_FNMADD);
@@ -309,8 +318,29 @@ module vortex_core_priv
       sys_illegal = !(((f3 == F3_LW) || (f3 == F3_LD)) && amo_ok);
     end
   end
+  // ---------------------------------------------------------------------------
+  // F/D decode (ADR 0019)
+  // ---------------------------------------------------------------------------
+  logic                    fp_valid, fp_dec_load, fp_dec_store, fp_rd_int, fp_rs1_int, fp_fmt;
+  vortex_fpu_pkg::fpu_op_t fp_fop;
+  logic                    fp_rm_ill, fs_off, fp_illegal, fp_ld, fp_st, fp_ar;
+  logic [FRM_BITS-1:0]     frm;
+  logic [XLEN-1:0]         frs1, frs2, frs3, fpu_a, fpu_result, fp_imm;
+  logic [FFLAGS_BITS-1:0]  fpu_flags;
+  logic                    fpu_in_valid, fpu_in_ready, fpu_out_valid, fpu_out_ready;
+  logic                    f_we;
+  logic [XLEN-1:0]         f_wdata;
+  logic                    fp_busy;          // the FPU is working on the instruction at pc
+
+  assign fp_illegal = !fp_valid || fs_off || (!fp_dec_load && !fp_dec_store && fp_rm_ill);
   assign illegal = (is_c && c_illegal)
-                || ((is_system || is_amo_opc) ? sys_illegal : base_illegal);
+                || ((is_system || is_amo_opc) ? sys_illegal
+                    : fp_op ? fp_illegal : base_illegal);
+  assign fp_ld  = fp_op && !illegal && fp_dec_load;
+  assign fp_st  = fp_op && !illegal && fp_dec_store;
+  assign fp_ar  = fp_op && !illegal && !fp_dec_load && !fp_dec_store;
+  assign fp_imm = fp_dec_store ? {{(XLEN-12){inst[31]}}, inst[31:25], inst[11:7]}
+                               : {{(XLEN-12){inst[31]}}, inst[31:20]};
 
   // ---------------------------------------------------------------------------
   // Register file
@@ -359,10 +389,10 @@ module vortex_core_priv
   logic [1:0]      mem_size, dpriv;
   logic [XLEN-1:0] mem_va, d_pa;
   assign is_amo   = is_amo_opc && !illegal;
-  assign mem_op   = is_load || is_store || is_amo;       // the decoder clears them if illegal
-  assign mem_wr   = is_store || is_sc || is_amo_rmw;     // store permission and fault causes
-  assign mem_size = is_amo ? (f3[0] ? SZ_DOUBLE : SZ_WORD) : ls_size;
-  assign mem_va   = is_amo ? rs1_data : alu_y;
+  assign mem_op   = is_load || is_store || is_amo || fp_ld || fp_st;  // all clear if illegal
+  assign mem_wr   = is_store || is_sc || is_amo_rmw || fp_st;  // store permission and causes
+  assign mem_size = (is_amo || fp_ld || fp_st) ? (f3[0] ? SZ_DOUBLE : SZ_WORD) : ls_size;
+  assign mem_va   = is_amo ? rs1_data : (fp_ld || fp_st) ? (rs1_data + fp_imm) : alu_y;
   assign mem_mis  = mem_op && ((mem_va[2:0] & ((3'd1 << mem_size) - 3'd1)) != 3'd0);
   assign dpriv    = (st_mprv && (priv == PRV_M)) ? st_mpp : priv;
 
@@ -427,7 +457,7 @@ module vortex_core_priv
     end else if (imem_req && imem_err) begin
       exc_sync = 1'b1; exc_code = EXC_FETCH_ACCESS; exc_tval = fetch_va;
     end else if (f_ok) begin
-      if (illegal || fp_op) begin
+      if (illegal) begin
         exc_sync = 1'b1; exc_code = EXC_ILLEGAL;
         exc_tval = is_c ? XLEN'(half0) : XLEN'(inst_raw);
       end else if (is_system && is_ecall) begin
@@ -448,7 +478,7 @@ module vortex_core_priv
   end
 
   // The instruction may use the data port this cycle (no exception before it).
-  assign d_req_ok = f_ok && !illegal && !fp_op && !mem_mis && !(mem_op && (d_pf || d_miss));
+  assign d_req_ok = f_ok && !illegal && !mem_mis && !(mem_op && (d_pf || d_miss));
   assign x_ok     = f_ok && !exc_sync && !(mem_op && d_miss);
 
   // ---------------------------------------------------------------------------
@@ -457,7 +487,7 @@ module vortex_core_priv
   logic            walk_start;
   logic [1:0]      walk_start_acc;
   logic [XLEN-1:0] walk_start_va;
-  assign walk_start     = (active && fetch_miss) || (f_ok && !illegal && !fp_op && !mem_mis
+  assign walk_start     = (active && fetch_miss) || (f_ok && !illegal && !mem_mis
                                                       && mem_op && d_miss);
   assign walk_start_acc = (active && fetch_miss) ? ACC_FETCH : (mem_wr ? ACC_STORE : ACC_LOAD);
   assign walk_start_va  = (active && fetch_miss) ? fetch_va : mem_va;
@@ -535,11 +565,12 @@ module vortex_core_priv
       dmem_size  = SZ_DOUBLE;
       dmem_wdata = walk_ad_pte;
     end else begin
-      dmem_req   = d_req_ok && (is_load || is_store || is_lr || (is_sc && sc_ok) || is_amo_rmw);
-      dmem_we    = is_store || is_sc || (is_amo_rmw && amo_phase);
+      dmem_req   = d_req_ok && (is_load || is_store || is_lr || (is_sc && sc_ok) || is_amo_rmw
+                                || fp_ld || fp_st);
+      dmem_we    = is_store || is_sc || (is_amo_rmw && amo_phase) || fp_st;
       dmem_addr  = d_pa;
       dmem_size  = mem_size;
-      dmem_wdata = is_amo_rmw ? amo_res : rs2_data;
+      dmem_wdata = is_amo_rmw ? amo_res : fp_st ? frs2 : rs2_data;   // FSW: the low word
     end
   end
 
@@ -554,7 +585,82 @@ module vortex_core_priv
   assign md_ready = md_done || md_res_valid;
   assign md_start = en && x_ok && is_muldiv && !md_busy && !md_ready;
   assign amo_read = x_ok && is_amo_rmw && !amo_phase;
-  assign retire   = x_ok && !(is_muldiv && !md_ready) && !amo_read;
+  assign retire   = x_ok && !(is_muldiv && !md_ready) && !amo_read && !(fp_ar && !fpu_out_valid);
+
+  // F/D execute (ADR 0019): issue once, wait for the result, take it at retire.
+  assign fpu_in_valid  = en && x_ok && fp_ar && !fp_busy;
+  assign fpu_out_ready = en && retire && fp_ar;
+  assign fpu_a   = fp_rs1_int ? rs1_data : frs1;
+  assign f_we    = en && retire && (fp_ld || (fp_ar && !fp_rd_int));
+  assign f_wdata = fp_ld ? (f3[0] ? dmem_rdata : {{(XLEN-32){1'b1}}, dmem_rdata[31:0]})  // FLW boxes
+                         : fpu_result;
+  logic [FFLAGS_BITS-1:0] fp_flags_set;
+  assign fp_flags_set = (en && retire && fp_ar) ? fpu_flags : '0;
+
+  if (FPU) begin : g_fpu
+    vortex_fpu_decode u_fpdec (
+      .inst     (inst),
+      .valid    (fp_valid),
+      .is_load  (fp_dec_load),
+      .is_store (fp_dec_store),
+      .op       (fp_fop),
+      .fmt      (fp_fmt),
+      .rd_int   (fp_rd_int),
+      .rs1_int  (fp_rs1_int)
+    );
+    vortex_fpregfile #(.FLEN(XLEN), .NREGS(32)) u_fpregfile (
+      .clk      (clk),
+      .rst_n    (rst_n),
+      .rs1_addr (rs1_addr),
+      .rs1_data (frs1),
+      .rs2_addr (rs2_addr),
+      .rs2_data (frs2),
+      .rs3_addr (rs3_addr),
+      .rs3_data (frs3),
+      .we       (f_we),
+      .rd_addr  (rd_addr),
+      .rd_data  (f_wdata)
+    );
+    vortex_fpu #(.MUL_DIGIT_W(FPU_MUL_DIGIT_W)) u_fpu (
+      .clk           (clk),
+      .rst_n         (rst_n),
+      .in_valid      (fpu_in_valid),
+      .in_ready      (fpu_in_ready),
+      .in_op         (fp_fop),
+      .in_fmt        (fp_fmt),
+      .in_rm         (f3),
+      .frm           (frm),
+      .in_a          (fpu_a),
+      .in_b          (frs2),
+      .in_c          (frs3),
+      .in_rm_illegal (fp_rm_ill),
+      .out_valid     (fpu_out_valid),
+      .out_ready     (fpu_out_ready),
+      .out_result    (fpu_result),
+      .out_fflags    (fpu_flags)
+    );
+  end else begin : g_nofpu
+    assign fp_valid      = 1'b0;
+    assign fp_dec_load   = 1'b0;
+    assign fp_dec_store  = 1'b0;
+    assign fp_rd_int     = 1'b0;
+    assign fp_rs1_int    = 1'b0;
+    assign fp_fmt        = 1'b0;
+    assign fp_fop        = '0;
+    assign fp_rm_ill     = 1'b0;
+    assign frs1          = '0;
+    assign frs2          = '0;
+    assign frs3          = '0;
+    assign fpu_in_ready  = 1'b0;
+    assign fpu_out_valid = 1'b0;
+    assign fpu_result    = '0;
+    assign fpu_flags     = '0;
+    /* verilator lint_off UNUSEDSIGNAL */   // the FPU's inputs have no reader
+    logic unused_fpu;
+    assign unused_fpu = ^{fpu_in_valid, fpu_out_ready, fpu_a, fp_fop, fp_fmt, frm, f_we,
+                          f_wdata, fp_busy, fpu_in_ready, fp_rm_ill, frs1, frs3};
+    /* verilator lint_on UNUSEDSIGNAL */
+  end
   assign trap_irq = take_irq;
   assign trap     = take_irq || exc_sync || walk_fault;
 
@@ -585,7 +691,7 @@ module vortex_core_priv
   assign csr_exec = en && retire && is_csr;
   assign sat_set  = en && retire && is_xmlacc && (xm_op == XM_RQS) && xm_sat;
 
-  vortex_csr_priv #(.XLEN(XLEN), .HARTID(HARTID)) u_csr (
+  vortex_csr_priv #(.XLEN(XLEN), .HARTID(HARTID), .FPU(FPU)) u_csr (
     .clk          (clk),
     .rst_n        (rst_n),
     .en           (en),
@@ -616,6 +722,11 @@ module vortex_core_priv
     .irq_pending  (irq_pending),
     .irq_code     (irq_code),
     .irq_wake     (irq_wake),
+    .fp_flags     (fp_flags_set),
+    .fp_dirty     (f_we),
+    .fs_off       (fs_off),
+    .frm          (frm),
+    .fflags       (dbg_fflags),
     .retire       (retire && !csr_no_count),
     .sat_set      (sat_set),
     .mlstat_sat   (dbg_mlstat_sat),
@@ -635,7 +746,7 @@ module vortex_core_priv
 
   // Writeback
   logic reg_we;
-  assign reg_we = is_csr || is_amo || base_reg_we;
+  assign reg_we = is_csr || is_amo || base_reg_we || (fp_ar && fp_rd_int);
   always_comb begin
     unique case (wb_src)
       WB_ALU   : wb_data = alu_y;
@@ -651,6 +762,7 @@ module vortex_core_priv
       else if (is_lr)  wb_data = amo_w ? {{32{dmem_rdata[31]}}, dmem_rdata[31:0]} : dmem_rdata;
       else             wb_data = amo_a;
     end
+    if (fp_ar) wb_data = fpu_result;
   end
   assign rf_we = en && retire && reg_we;
 
@@ -686,6 +798,8 @@ module vortex_core_priv
       resv_addr        <= '0;
       md_res_valid     <= 1'b0;
       md_res_q         <= '0;
+      fp_busy          <= 1'b0;
+      dbg_wb_fp        <= 1'b0;
       walk_busy        <= 1'b0;
       walk_ad          <= 1'b0;
       walk_lvl         <= '0;
@@ -710,11 +824,13 @@ module vortex_core_priv
       if (!en) begin
         dbg_retire_valid <= 1'b0;
         dbg_wb_valid     <= 1'b0;
+        dbg_wb_fp        <= 1'b0;
         dbg_irq          <= 1'b0;
         fencei           <= 1'b0;
       end else begin
         dbg_retire_valid <= 1'b0;
         dbg_wb_valid     <= 1'b0;
+        dbg_wb_fp        <= 1'b0;
         dbg_irq          <= 1'b0;
         fencei           <= 1'b0;
         if (halted) begin
@@ -729,6 +845,7 @@ module vortex_core_priv
           wfi_sleep    <= 1'b0;
           resv_valid   <= 1'b0;
           md_res_valid <= 1'b0;
+          fp_busy      <= 1'b0;
           dbg_irq      <= take_irq;
           dbg_retire_valid <= !take_irq;     // a trapping instruction is reported
           dbg_retire_pc    <= pc;
@@ -773,11 +890,13 @@ module vortex_core_priv
           inst_busy    <= 1'b0;
           amo_phase    <= 1'b0;
           md_res_valid <= 1'b0;
+          fp_busy      <= 1'b0;
           dbg_retire_valid <= 1'b1;
           dbg_retire_pc    <= pc;
-          dbg_wb_valid     <= reg_we && (rd_addr != 5'd0);
+          dbg_wb_valid     <= f_we || (reg_we && (rd_addr != 5'd0));
+          dbg_wb_fp        <= f_we;
           dbg_wb_rd        <= rd_addr;
-          dbg_wb_data      <= (reg_we && (rd_addr != 5'd0)) ? wb_data : '0;
+          dbg_wb_data      <= f_we ? f_wdata : (reg_we && (rd_addr != 5'd0)) ? wb_data : '0;
           if (is_lr) begin
             resv_valid <= 1'b1;
             resv_addr  <= d_pa;
@@ -788,6 +907,9 @@ module vortex_core_priv
           if (tohost_store) halted <= 1'b1;
         end else if (x_ok && is_muldiv) begin
           inst_busy <= 1'b1;                 // divider running
+        end else if (x_ok && fp_ar) begin
+          inst_busy <= 1'b1;                 // FPU running
+          if (fpu_in_valid && fpu_in_ready) fp_busy <= 1'b1;
         end
       end
     end

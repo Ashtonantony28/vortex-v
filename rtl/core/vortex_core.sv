@@ -8,6 +8,8 @@
 //   * PRIV = 1: the OS-capable hart (vortex_core_priv): M/S/U, Sv39 MMU, RV64IMAC,
 //     and the M2 memory contract (stall, access faults, fence.i pulse,
 //     docs/M2-INTERFACE.md).
+//   * PRIV = 1, FPU = 1: the same hart with F and D, i.e. RV64GC (ADR 0019). FPU is
+//     only valid with PRIV = 1.
 `ifndef VORTEX_CORE_SV
 `define VORTEX_CORE_SV
 module vortex_core
@@ -19,7 +21,9 @@ module vortex_core
   parameter bit               PRIV         = 1'b0,
   parameter int unsigned      HARTID       = 0,
   parameter int unsigned      ITLB_ENTRIES = 4,
-  parameter int unsigned      DTLB_ENTRIES = 8
+  parameter int unsigned      DTLB_ENTRIES = 8,
+  parameter bit               FPU          = 1'b0,   // F/D; needs PRIV = 1 (ADR 0019)
+  parameter int unsigned      FPU_MUL_DIGIT_W = 4    // FMA multiplier bits per cycle
 ) (
   input  logic              clk,
   input  logic              rst_n,
@@ -60,8 +64,13 @@ module vortex_core
   output logic [XLEN-1:0]   dbg_wb_data,
   output logic              dbg_mlstat_sat,
   output logic              dbg_irq,
-  output logic [1:0]        dbg_priv       // M2: current privilege level
+  output logic [1:0]        dbg_priv,      // M2: current privilege level
+  output logic              dbg_wb_fp,     // FPU = 1: the write-back is to f[dbg_wb_rd]
+  output logic [FFLAGS_BITS-1:0] dbg_fflags // FPU = 1: fcsr.fflags
 );
+  initial begin
+    if (FPU && !PRIV) $error("vortex_core: FPU = 1 needs PRIV = 1");
+  end
 
   if (PRIV == 1'b0) begin : g_m
     vortex_core_m #(
@@ -92,6 +101,8 @@ module vortex_core
     assign imem_req = 1'b1;
     assign fencei   = 1'b0;
     assign dbg_priv = PRV_M;
+    assign dbg_wb_fp  = 1'b0;
+    assign dbg_fflags = '0;
     /* verilator lint_off UNUSEDSIGNAL */   // M2 inputs: PRIV = 0 ignores them
     logic unused_m2;
     assign unused_m2 = ^{imem_err, dmem_err, stall, mtime, irq_msip, irq_mtip, irq_meip,
@@ -104,7 +115,9 @@ module vortex_core
       .TOHOST_ADDR  (TOHOST_ADDR),
       .HARTID       (HARTID),
       .ITLB_ENTRIES (ITLB_ENTRIES),
-      .DTLB_ENTRIES (DTLB_ENTRIES)
+      .DTLB_ENTRIES (DTLB_ENTRIES),
+      .FPU          (FPU),
+      .FPU_MUL_DIGIT_W (FPU_MUL_DIGIT_W)
     ) u_core (
       .clk              (clk),
       .rst_n            (rst_n),
@@ -135,7 +148,9 @@ module vortex_core
       .dbg_wb_data      (dbg_wb_data),
       .dbg_mlstat_sat   (dbg_mlstat_sat),
       .dbg_irq          (dbg_irq),
-      .dbg_priv         (dbg_priv)
+      .dbg_priv         (dbg_priv),
+      .dbg_wb_fp        (dbg_wb_fp),
+      .dbg_fflags       (dbg_fflags)
     );
   end
 

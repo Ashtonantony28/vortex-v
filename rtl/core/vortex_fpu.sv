@@ -335,7 +335,8 @@ module vortex_fpu
             >>> 1;
   end
 
-  always_ff @(posedge clk) begin
+  // Asynchronous active-low reset, like the core that instantiates the unit.
+  always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       state_q  <= S_IDLE;
       op_q     <= FPU_FADD;

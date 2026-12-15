@@ -40,8 +40,11 @@ PRIV_CONFIGS = {
     "vortex_core_priv": ("vortex_core", {"PRIV": 1}),
     "vortex_core_priv_tlb1": ("vortex_core", {"PRIV": 1, "ITLB_ENTRIES": 1,
                                               "DTLB_ENTRIES": 1}),
+    # RV64GC: the same hart with F and D (ADR 0019). The chip's hart 0.
+    "vortex_core_gc": ("vortex_core", {"PRIV": 1, "FPU": 1}),
 }
 PRIV_CORES = tuple(PRIV_CONFIGS)
+FPU_CORES = tuple(n for n, (_, p) in PRIV_CONFIGS.items() if p.get("FPU"))
 ALL_CONFIGS = {**CORE_CONFIGS, **PRIV_CONFIGS}
 
 
@@ -73,6 +76,7 @@ def build_and_test(config, test_module, test_dir, extra_pythonpath=(), env=None)
     os.environ["VORTEX_SYNC_MEM"] = str(parameters.get("SYNC_MEM", 0))
     # The co-sim uses the privileged ISS (model/iss/priv.py) for PRIV=1 builds.
     os.environ["VORTEX_PRIV"] = str(parameters.get("PRIV", 0))
+    os.environ["VORTEX_FPU"] = str(parameters.get("FPU", 0))
 
     runner = get_runner(os.getenv("SIM", "icarus"))
     runner.build(sources=rtl_sources(), hdl_toplevel=toplevel, build_dir=str(build_dir),

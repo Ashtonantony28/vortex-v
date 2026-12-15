@@ -20,6 +20,11 @@ def _priv():
     return os.environ.get("VORTEX_PRIV") == "1"
 
 
+def _fpu():
+    """Is the toplevel a PRIV=1 FPU=1 build (ADR 0019)?"""
+    return os.environ.get("VORTEX_FPU") == "1"
+
+
 from issplat import bus_error  # noqa: E402,F401  (the access-fault region, shared with the ISS)
 
 # ===========================================================================
@@ -273,6 +278,7 @@ async def run_program(dut, words, max_cycles=2000, debug=False, data=None, stall
     has_irq = hasattr(dut, "irq_timer")
     has_m2 = hasattr(dut, "stall")              # docs/M2-INTERFACE.md ports
     priv = _priv()
+    fpu = _fpu()
     assert stall is None or priv, "stall injection needs a PRIV=1 build"
 
     # Assert reset and initialise memory inputs
@@ -337,6 +343,9 @@ async def run_program(dut, words, max_cycles=2000, debug=False, data=None, stall
                 "rd":   _safe_int(dut.dbg_wb_rd, 0),
                 "data": _safe_int(dut.dbg_wb_data, 0) & MASK64,
             })
+            if fpu:                                 # ADR 0019: f-register writes, fflags
+                retires[-1]["fp"] = _safe_int(dut.dbg_wb_fp, 0)
+                retires[-1]["fflags"] = _safe_int(dut.dbg_fflags, 0)
         rv1 = _safe_int(dut.dbg1_retire_valid, 0) if two_slots else 0
         if rv1 == 1:                                # slot 1 is younger than slot 0
             assert rv == 1, "dbg1_retire_valid without dbg_retire_valid"
@@ -425,7 +434,7 @@ async def cosim_lockstep(dut, name, words, data=None, max_cycles=2000, mem_check
     if _priv():
         from model.iss.priv import PrivHart
         iss = PrivHart(mem=mem_iss, reset_pc=RESET_PC, tohost_addr=TOHOST_ADDR,
-                       bus_error=bus_error)
+                       bus_error=bus_error, fpu=_fpu())
     else:
         iss = iss_mod.Hart(mem=mem_iss, reset_pc=RESET_PC, tohost_addr=TOHOST_ADDR, traps=True)
 
@@ -444,12 +453,19 @@ async def cosim_lockstep(dut, name, words, data=None, max_cycles=2000, mem_check
         rec = iss.step()
         iss_pc = rec["pc"] & MASK64
         iss_rd = rec.get("rd")
-        iss_wb = (iss_rd is not None) and (iss_rd != 0)
+        iss_fp = bool(rec.get("rd_fp"))              # the write-back is to f[rd] (ADR 0019)
+        iss_wb = (iss_rd is not None) and (iss_rd != 0 or iss_fp)
         iss_val = (rec.get("rd_val", 0) or 0) & MASK64
         assert rtl_rec["pc"] == iss_pc, \
             f"{name}[{i}] pc RTL={rtl_rec['pc']:#x} ISS={iss_pc:#x}"
         assert bool(rtl_rec["wbv"]) == iss_wb, \
             f"{name}[{i}] pc={iss_pc:#x} wb-valid RTL={rtl_rec['wbv']} ISS={iss_wb}"
+        if "fp" in rtl_rec:
+            assert bool(rtl_rec["fp"]) == iss_fp, \
+                f"{name}[{i}] pc={iss_pc:#x} f-register write RTL={rtl_rec['fp']} ISS={iss_fp}"
+            assert rtl_rec["fflags"] == iss.fcsr & 0x1F, \
+                f"{name}[{i}] pc={iss_pc:#x} fflags RTL={rtl_rec['fflags']:#x} " \
+                f"ISS={iss.fcsr & 0x1F:#x}"
         if iss_wb:
             assert rtl_rec["rd"] == iss_rd, \
                 f"{name}[{i}] pc={iss_pc:#x} rd RTL=x{rtl_rec['rd']} ISS=x{iss_rd}"

@@ -142,7 +142,7 @@ def build(src, extra_defines=None):
     elf = BUILD / f"{src.stem}.elf"
     binf = BUILD / f"{src.stem}.bin"
     defs = {**DEFINES, **(extra_defines or {})}
-    cmd = [GCC, "-march=rv64imac_zicsr_zifencei", "-mabi=lp64", "-static", "-mcmodel=medany", "-mno-relax",
+    cmd = [GCC, "-march=rv64imafdc_zicsr_zifencei", "-mabi=lp64", "-static", "-mcmodel=medany", "-mno-relax",
            "-nostdlib", "-nostartfiles", "-Wl,--no-warn-rwx-segments", f"-I{ENV}",
            f"-T{ENV / 'link.ld'}", *[f"-D{k}={v:#x}" for k, v in defs.items()],
            str(src), "-o", str(elf)]

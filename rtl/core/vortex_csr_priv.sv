@@ -29,7 +29,8 @@ module vortex_csr_priv
   import vortex_pkg::*;
 #(
   parameter int unsigned XLEN   = 64,
-  parameter int unsigned HARTID = 0
+  parameter int unsigned HARTID = 0,
+  parameter bit          FPU    = 1'b0     // F/D: fcsr, mstatus.FS/SD, misa.F/D (ADR 0019)
 ) (
   input  logic            clk,
   input  logic            rst_n,
@@ -65,6 +66,12 @@ module vortex_csr_priv
   output logic            irq_pending,     // an enabled interrupt is pending
   output logic [5:0]      irq_code,        // the one to take
   output logic            irq_wake,        // mip & mie != 0 (ends WFI)
+  // F/D (ADR 0019); tie fp_flags and fp_dirty to zero when FPU = 0
+  input  logic [FFLAGS_BITS-1:0] fp_flags, // flags accrued by the FP op retiring this cycle
+  input  logic            fp_dirty,        // an f register is written this cycle
+  output logic            fs_off,          // mstatus.FS = Off: F/D instructions are illegal
+  output logic [FRM_BITS-1:0]    frm,
+  output logic [FFLAGS_BITS-1:0] fflags,
   // Retirement and Xmlacc status
   input  logic            retire,
   input  logic            sat_set,
@@ -98,13 +105,17 @@ module vortex_csr_priv
     | (XLEN'(1) << MSTATUS_SPP_BIT) | (XLEN'(3) << MSTATUS_MPP_LO)
     | (XLEN'(1) << MSTATUS_MPRV_BIT) | (XLEN'(1) << MSTATUS_SUM_BIT)
     | (XLEN'(1) << MSTATUS_MXR_BIT) | (XLEN'(1) << MSTATUS_TVM_BIT)
-    | (XLEN'(1) << MSTATUS_TW_BIT) | (XLEN'(1) << MSTATUS_TSR_BIT);
+    | (XLEN'(1) << MSTATUS_TW_BIT) | (XLEN'(1) << MSTATUS_TSR_BIT)
+    | (FPU ? (XLEN'(3) << MSTATUS_FS_LO) : '0);
   localparam logic [XLEN-1:0] SSTATUS_WMASK =
       (XLEN'(1) << MSTATUS_SIE_BIT) | (XLEN'(1) << MSTATUS_SPIE_BIT)
     | (XLEN'(1) << MSTATUS_SPP_BIT) | (XLEN'(1) << MSTATUS_SUM_BIT)
-    | (XLEN'(1) << MSTATUS_MXR_BIT);
-  // sstatus also shows UXL (and UBE, VS, FS, XS, SD, all zero here).
-  localparam logic [XLEN-1:0] SSTATUS_RMASK = SSTATUS_WMASK | (XLEN'(3) << 32);
+    | (XLEN'(1) << MSTATUS_MXR_BIT)
+    | (FPU ? (XLEN'(3) << MSTATUS_FS_LO) : '0);
+  // sstatus also shows UXL and SD (and UBE, VS, XS, all zero here).
+  localparam logic [XLEN-1:0] SSTATUS_RMASK = SSTATUS_WMASK | (XLEN'(3) << 32)
+                                            | (XLEN'(1) << MSTATUS_SD_BIT);
+  localparam logic [XLEN-1:0] MISA_RD = XLEN'(MISA_PRIV_VALUE) | (FPU ? XLEN'(MISA_FD_BITS) : '0);
   localparam logic [XLEN-1:0] COUNTEREN_WMASK = XLEN'(3'b111);    // CY, TM, IR
   localparam int unsigned     CNT_LO = 32'hC00;
   localparam int unsigned     N_HPM_LO = 3;                     // first hpm counter index
@@ -121,6 +132,15 @@ module vortex_csr_priv
   logic [XLEN-1:0] mcounteren_r, scounteren_r;
   logic [XLEN-1:0] mcycle_r, minstret_r;
   logic            mlstat_r;
+  logic [FRM_BITS+FFLAGS_BITS-1:0] fcsr_r;   // frm, fflags
+
+  logic [1:0] st_fs;
+  logic       is_fp_csr;
+  assign st_fs     = mstatus_r[MSTATUS_FS_LO +: 2];
+  assign fs_off    = !FPU || (st_fs == FS_OFF);
+  assign frm       = fcsr_r[FFLAGS_BITS +: FRM_BITS];
+  assign fflags    = fcsr_r[FFLAGS_BITS-1:0];
+  assign is_fp_csr = (csr_addr == CSR_FFLAGS) || (csr_addr == CSR_FRM) || (csr_addr == CSR_FCSR);
 
   assign priv      = priv_r;
   assign satp_sv39 = (satp_mode_r == SATP_MODE_SV39);
@@ -137,7 +157,8 @@ module vortex_csr_priv
   assign mlstat_sat = mlstat_r;
 
   logic [XLEN-1:0] mstatus_rd, mip_rd, mip_rmw, satp_rd;
-  assign mstatus_rd = mstatus_r | MSTATUS_UXL_SXL;
+  assign mstatus_rd = mstatus_r | MSTATUS_UXL_SXL
+                    | (XLEN'(FPU && (st_fs == FS_DIRTY)) << MSTATUS_SD_BIT);
   assign mip_rd  = mip_sw_r | (XLEN'(irq_seip) << IRQ_S_EXT) | (XLEN'(irq_msip) << IRQ_M_SOFT)
                  | (XLEN'(irq_mtip) << IRQ_M_TIMER) | (XLEN'(irq_meip) << IRQ_M_EXT);
   assign mip_rmw = (mip_rd & ~SEIP_MASK) | (mip_sw_r & SEIP_MASK);
@@ -162,6 +183,7 @@ module vortex_csr_priv
       CSR_PMPCFG0, CSR_PMPCFG2, CSR_MCYCLE, CSR_MINSTRET, CSR_CYCLE, CSR_TIME, CSR_INSTRET,
       CSR_MVENDORID, CSR_MARCHID, CSR_MIMPID, CSR_MHARTID, CSR_MCONFIGPTR,
       CSR_MLCFG, CSR_MLSTAT: exists = 1'b1;
+      CSR_FFLAGS, CSR_FRM, CSR_FCSR: exists = FPU;
       default: exists = is_hpm
                      || (csr_addr[11:4] == CSR_PMPADDR0[11:4])               // pmpaddr0-15
                      || ((csr_addr[11:5] == CSR_MCOUNTINHIBIT[11:5])
@@ -173,7 +195,8 @@ module vortex_csr_priv
                     || (csr_addr[9:8] > priv_r)
                     || (csr_wr && (csr_addr[11:10] == 2'b11))
                     || (is_cnt && !cnt_ok)
-                    || ((csr_addr == CSR_SATP) && (priv_r == PRV_S) && st_tvm);
+                    || ((csr_addr == CSR_SATP) && (priv_r == PRV_S) && st_tvm)
+                    || (is_fp_csr && fs_off);
 
   // ---- Read ----
   always_comb begin
@@ -189,7 +212,10 @@ module vortex_csr_priv
       CSR_SIP       : csr_rdata = mip_rd & mideleg_r;
       CSR_SATP      : csr_rdata = satp_rd;
       CSR_MSTATUS   : csr_rdata = mstatus_rd;
-      CSR_MISA      : csr_rdata = XLEN'(MISA_PRIV_VALUE);
+      CSR_MISA      : csr_rdata = MISA_RD;
+      CSR_FFLAGS    : csr_rdata = XLEN'(fflags);
+      CSR_FRM       : csr_rdata = XLEN'(frm);
+      CSR_FCSR      : csr_rdata = XLEN'(fcsr_r);
       CSR_MEDELEG   : csr_rdata = medeleg_r;
       CSR_MIDELEG   : csr_rdata = mideleg_r;
       CSR_MIE       : csr_rdata = mie_r;
@@ -290,6 +316,7 @@ module vortex_csr_priv
       mcycle_r     <= '0;
       minstret_r   <= '0;
       mlstat_r     <= 1'b0;
+      fcsr_r       <= '0;
     end else begin
       mcycle_r <= mcycle_r + XLEN'(1);
       if (en) begin
@@ -328,8 +355,19 @@ module vortex_csr_priv
             CSR_MCAUSE    : mcause_r <= wval;
             CSR_MTVAL     : mtval_r <= wval;
             CSR_MIP       : mip_sw_r <= wval & MIP_WMASK;
+            CSR_FFLAGS    : fcsr_r[FFLAGS_BITS-1:0] <= wval[FFLAGS_BITS-1:0];
+            CSR_FRM       : fcsr_r[FFLAGS_BITS +: FRM_BITS] <= wval[FRM_BITS-1:0];
+            CSR_FCSR      : fcsr_r <= wval[FRM_BITS+FFLAGS_BITS-1:0];
             default       : ;
           endcase
+        end
+
+        // F/D: flags accrue; writing an f register, accruing a flag or writing
+        // fflags/frm/fcsr makes FS Dirty (never together with a write of mstatus).
+        if (FPU) begin
+          if (fp_flags != '0) fcsr_r[FFLAGS_BITS-1:0] <= fflags | fp_flags;
+          if (fp_dirty || (fp_flags != '0) || (writes && is_fp_csr))
+            mstatus_r[MSTATUS_FS_LO +: 2] <= FS_DIRTY;
         end
 
         // mlstat: W1C on CSRRW/CSRRS, then a retiring saturating rqs sets it.
