@@ -9,6 +9,8 @@ dist/
 .venv/
 venv/
 env/
+# ...but not the vendored riscv-tests environment (third_party/riscv-tests/VENDORED.md)
+!third_party/riscv-tests/env/
 .python-version
 .pytest_cache/
 .mypy_cache/
