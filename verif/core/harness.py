@@ -10,7 +10,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, FallingEdge, Timer
 
-from rvasm import EXTIRQ_ADDR, MASK64, MTIMECMP_ADDR, RESET_PC, TOHOST_ADDR
+from rvasm import CONSOLE_ADDR, EXTIRQ_ADDR, MASK64, MTIMECMP_ADDR, RESET_PC, TOHOST_ADDR
 
 IRQ_MSIP_BIT, IRQ_MTIP_BIT, IRQ_SEIP_BIT, IRQ_MEIP_BIT = 3, 7, 9, 11
 
@@ -78,12 +78,15 @@ def _check_bus(dut, iaddr, daddr=None, nbytes=1):
 
 
 def _mmio_store(state, addr, data):
-    """Side effects of a store: tohost ends the run, MTIMECMP sets the timer."""
+    """Side effects of a store: tohost ends the run, MTIMECMP sets the timer, a store to
+    CONSOLE_ADDR appends its low byte to state["console"]."""
     if addr == state.get("tohost_addr", TOHOST_ADDR):
         state["tohost"] = data & MASK64
         state["halt"] = True
     elif addr == MTIMECMP_ADDR:
         state["mtimecmp"] = data & MASK64
+    elif addr == CONSOLE_ADDR:
+        state["console"].append(data & 0xFF)
     elif addr == EXTIRQ_ADDR:
         # bit 0 = the level now; bits 63:8 = n > 0 raises it again n cycles later,
         # like a device that interrupts on its own (the random programs use this)
@@ -279,7 +282,8 @@ async def run_program(dut, words, max_cycles=2000, debug=False, data=None, stall
     mem = _load_program(words, data=data)
     state = {"halt": False, "tohost": None, "stop": False, "mlstat_sat": 0, "cycles": 0,
              "mtimecmp": MASK64, "ext": 0, "ext_at": None, "irqs": [], "pins": 0,
-             "stall_cfg": stall, "fencei": 0, "stall_cycles": 0, "tohost_addr": tohost_addr}
+             "stall_cfg": stall, "fencei": 0, "stall_cycles": 0, "tohost_addr": tohost_addr,
+             "console": bytearray()}
     has_irq = hasattr(dut, "irq_timer")
     has_m2 = hasattr(dut, "stall")              # docs/M2-INTERFACE.md ports
     priv = _priv()

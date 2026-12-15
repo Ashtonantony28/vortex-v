@@ -7,7 +7,7 @@ S-mode boot capstone, riscv-tests) can run on the ISS alone. Time is the ISS ste
 count (hart.mcycle), one instruction per "cycle": programs that only wait for an
 interrupt behave the same, cycle-exact programs do not (those need the co-sim).
 """
-from rvasm import (BUSERR_BASE, BUSERR_SIZE, EXTIRQ_ADDR, MASK64, MTIMECMP_ADDR, RESET_PC,
+from rvasm import (BUSERR_BASE, BUSERR_SIZE, CONSOLE_ADDR, EXTIRQ_ADDR, MASK64, MTIMECMP_ADDR, RESET_PC,
                    TOHOST_ADDR)
 
 INST_WFI = 0x10500073
@@ -39,6 +39,7 @@ def run_iss(hart, max_steps):
     """Run `hart` with the harness devices until the tohost store or `max_steps`.
     Returns the same summary dict as Hart.run plus the console bytes in "console"."""
     mtimecmp, ext = MASK64, 0
+    console = bytearray()
     steps = 0
     while not hart.halted and steps < max_steps:
         pins = (MTIP if hart.mcycle >= mtimecmp else 0) | (MEIP if ext & 3 else 0) \
@@ -56,7 +57,10 @@ def run_iss(hart, max_steps):
                 mtimecmp = mw[2] & MASK64
             elif mw[0] == EXTIRQ_ADDR:
                 ext = mw[2] & 0xF
+            elif mw[0] == CONSOLE_ADDR:
+                console.append(mw[2] & 0xFF)
         if rec.get("inst") == INST_WFI and "trap" not in rec \
                 and not (hart.mip(pins) & hart.mie) and mtimecmp != MASK64:
             hart.mcycle = max(hart.mcycle, mtimecmp)      # sleep until the timer
-    return {"steps": steps, "halted": hart.halted, "halt_code": hart.halt_code, "pc": hart.pc}
+    return {"steps": steps, "halted": hart.halted, "halt_code": hart.halt_code, "pc": hart.pc,
+            "console": bytes(console)}

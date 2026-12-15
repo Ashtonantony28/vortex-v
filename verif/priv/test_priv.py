@@ -35,6 +35,8 @@ MAX_ISS_STEPS = 200_000
 MAX_RTL_CYCLES = int(os.environ.get("VORTEX_PRIV_MAX_CYCLES", "200000"))
 STALL = (2024, 0.25, 4)              # seed, burst probability per cycle, longest burst
 # Memory compared RTL vs ISS at the end: the tables (A/D updates) and the test pages.
+# Console output (harness CONSOLE_ADDR) a test must print, on the ISS and on the RTL.
+CONSOLE_EXPECT = {"boot": b"M\nS\nttt\nhi\nok\n"}
 MEM_CHECKS = [(privenv.PT_ROOT, 3 * 4096), (privenv.PG_PA, privenv.N_PAGES * 4096)]
 
 
@@ -63,6 +65,8 @@ def test_iss(images, name):
     r, hart = run_iss(images[name])
     assert r["halted"], f"{name}: no tohost store in {MAX_ISS_STEPS} steps (pc={r['pc']:#x})"
     assert r["halt_code"] == (True, 0), f"{name}: check {r['halt_code'][1]} failed (ISS)"
+    if name in CONSOLE_EXPECT:
+        assert r["console"] == CONSOLE_EXPECT[name], f"{name}: console {r['console']!r}"
 
 
 def test_page_table_helper():
@@ -97,6 +101,9 @@ if cocotb is not None:
                 retires, state, iss = await cosim_lockstep(
                     dut, f"{name}{'+stall' if stall else ''}", words, data=data,
                     max_cycles=MAX_RTL_CYCLES, mem_check=MEM_CHECKS, stall=stall)
+                if name in CONSOLE_EXPECT:
+                    assert bytes(state["console"]) == CONSOLE_EXPECT[name], \
+                        f"{name}: RTL console {bytes(state['console'])!r}"
                 dut._log.info("%s%s: %d retires matched the ISS, %d interrupts, %d stall "
                               "cycles, %d fence.i pulses", name, " (stalls)" if stall else "",
                               len(retires), len(state["irqs"]), state["stall_cycles"],
