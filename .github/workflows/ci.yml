@@ -9,9 +9,9 @@ name: CI
 #               two-wide with SPEC_BRANCHES=1, plus LSQ=1, plus XM_LATENCY=3), the
 #               SoC (vortex_soc, also with the capture/compare timer, and that
 #               unit alone at small sizes), the Arty A7 top (arty_a7_top) and the
-#               standalone F/D FPU (vortex_fpu, rtl/core/fpu_files.f, ADR 0018).
+#               standalone F/D FPU (vortex_fpu, rtl/core/fpu_files.f, ADR 0019).
 #   The tests job runs the FPU model against the committed SoftFloat fixture and
-#   the FPU RTL bit-exact regression + rounding mutants (verif/fpu, ADR 0018).
+#   the FPU RTL bit-exact regression + rounding mutants (verif/fpu, ADR 0019).
 #   The tests job also runs the yosys SAT proof of the LSQ forwarding unit
 #   (verif/formal, ADR 0009).
 

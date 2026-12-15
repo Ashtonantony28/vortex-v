@@ -1,4 +1,4 @@
-// vortex_fpu_pkg.sv: shared constants of the RV64 F/D floating-point unit (ADR 0018).
+// vortex_fpu_pkg.sv: shared constants of the RV64 F/D floating-point unit (ADR 0019).
 //
 // Op codes are mirrored by model/fpu_model.py (OP_*); model/test_fpu_model.py checks
 // that the two lists agree. Like vortex_pkg, this package lives next to the core RTL

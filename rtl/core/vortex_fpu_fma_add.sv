@@ -1,5 +1,5 @@
 // vortex_fpu_fma_add.sv: exact addend alignment and addition for the fused
-// multiply-add datapath (ADR 0018). FADD/FSUB/FMUL use it too (as x*1+z, x*y+0).
+// multiply-add datapath (ADR 0019). FADD/FSUB/FMUL use it too (as x*1+z, x*y+0).
 //
 // Layout of the SW = 3*MAN_W + 6 bit sum (positions are bit indices):
 //

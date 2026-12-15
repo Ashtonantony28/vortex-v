@@ -1,4 +1,4 @@
-// vortex_fpu_lzc.sv: leading-zero count of a W-bit vector (ADR 0018).
+// vortex_fpu_lzc.sv: leading-zero count of a W-bit vector (ADR 0019).
 // cnt = number of zeros above the most significant set bit; W when v == 0.
 `ifndef VORTEX_FPU_LZC_SV
 `define VORTEX_FPU_LZC_SV

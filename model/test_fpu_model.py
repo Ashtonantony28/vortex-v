@@ -1,4 +1,4 @@
-"""Tests for the FPU golden model, model/fpu_model.py (ADR 0018).
+"""Tests for the FPU golden model, model/fpu_model.py (ADR 0019).
 
 1. Replays the committed Berkeley SoftFloat-3e fixture (RISCV specialization) bit-exact.
 2. Hand-derived cases for RMM (SoftFloat is the only machine reference for it) and for

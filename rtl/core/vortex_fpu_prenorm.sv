@@ -1,5 +1,5 @@
 // vortex_fpu_prenorm.sv: normalize a (possibly subnormal) significand so its leading
-// one sits at MAN_W-1, adjusting the exponent (ADR 0018). A zero input passes through.
+// one sits at MAN_W-1, adjusting the exponent (ADR 0019). A zero input passes through.
 `ifndef VORTEX_FPU_PRENORM_SV
 `define VORTEX_FPU_PRENORM_SV
 module vortex_fpu_prenorm

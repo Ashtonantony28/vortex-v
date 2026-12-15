@@ -1,4 +1,4 @@
-// vortex_fpu_f2i.sv: FCVT.{W,WU,L,LU}.{S,D}: floating point to integer (ADR 0018).
+// vortex_fpu_f2i.sv: FCVT.{W,WU,L,LU}.{S,D}: floating point to integer (ADR 0019).
 //
 // Input: the operand's class bits and its normalized significand/exponent. The value
 // is rounded to an integer with `rm`, then range checked:

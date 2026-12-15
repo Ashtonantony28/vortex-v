@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build Berkeley SoftFloat-3e (RISCV specialization) and use it as the reference for
-the Vortex-V FPU golden model (ADR 0018).
+the Vortex-V FPU golden model (ADR 0019).
 
 Two jobs:
 

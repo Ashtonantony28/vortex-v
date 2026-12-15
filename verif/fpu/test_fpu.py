@@ -1,4 +1,4 @@
-"""Bit-exact regression of the RV64 F/D FPU, rtl/core/vortex_fpu.sv (ADR 0018).
+"""Bit-exact regression of the RV64 F/D FPU, rtl/core/vortex_fpu.sv (ADR 0019).
 
 Every vector's result and fflags must equal the golden model (model/fpu_model.py), and
 every op's latency must equal the table in the vortex_fpu.sv header. Vector sources:

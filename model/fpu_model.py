@@ -1,4 +1,4 @@
-"""Bit-exact golden model of the Vortex-V floating-point unit (RV64 F + D), ADR 0018.
+"""Bit-exact golden model of the Vortex-V floating-point unit (RV64 F + D), ADR 0019.
 
 This is the *reference* for rtl/core/vortex_fpu.sv. It is written from the RISC-V
 unprivileged spec (chapters "F" and "D", 20191213) and IEEE 754-2019, not from the RTL:
@@ -501,7 +501,7 @@ def num_sources(op):
 
 # ---------------------------------------------------------------- instruction decode
 # Maps F/D instruction encodings to (op, fmt, rm). This is the table the decoder and the
-# ISS integration (ADR 0018, "Integration plan") use, so the op codes above are never
+# ISS integration (ADR 0019, "Integration plan") use, so the op codes above are never
 # retyped by hand. model/test_fpu_model.py checks it against GNU as encodings.
 OPC_LOAD_FP, OPC_STORE_FP = 0b0000111, 0b0100111
 OPC_FMADD, OPC_FMSUB, OPC_FNMSUB, OPC_FNMADD, OPC_OP_FP = (0b1000011, 0b1000111, 0b1001011,

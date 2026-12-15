@@ -1,4 +1,4 @@
-// vortex_fpu.sv: RV64 F + D floating-point unit (ADR 0018).
+// vortex_fpu.sv: RV64 F + D floating-point unit (ADR 0019).
 //
 // IEEE 754 binary32/binary64 with RISC-V semantics: canonical NaN results, NaN-boxed
 // singles (an improperly boxed single input reads as the canonical NaN), RNE/RTZ/RDN/

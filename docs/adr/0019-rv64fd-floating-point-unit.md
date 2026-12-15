@@ -1,4 +1,4 @@
-# 0018. RV64 F/D floating-point unit: one sequential FMA-based datapath, SoftFloat-checked model
+# 0019. RV64 F/D floating-point unit: one sequential FMA-based datapath, SoftFloat-checked model
 
 - **Status:** Proposed
 - **Date:** 2026-12-15

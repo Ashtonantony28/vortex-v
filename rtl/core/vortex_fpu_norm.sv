@@ -1,5 +1,5 @@
 // vortex_fpu_norm.sv: normalize a W-bit magnitude into a OUT_W-bit significand with
-// its leading one at OUT_W-1, plus a sticky bit for everything below (ADR 0018).
+// its leading one at OUT_W-1, plus a sticky bit for everything below (ADR 0019).
 //
 // `e0` is the exponent (weight) of bit 0 of `v`; `e_lead` is the exponent of the
 // leading one. `v` must be non-zero (zero results are resolved before this stage).

@@ -1,5 +1,5 @@
 // vortex_fpu_round.sv: round a normalized value to binary32/binary64 and pack it
-// (ADR 0018). Every rounded FPU result goes through this one block.
+// (ADR 0019). Every rounded FPU result goes through this one block.
 //
 // Input value: (-1)^sign * (sig + sticky*eps) * 2^(e_lead - (SIG_W-1)), sig[SIG_W-1]=1.
 //

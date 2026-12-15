@@ -1,4 +1,4 @@
-"""Seeded operand/vector generators for the Vortex-V FPU (ADR 0018).
+"""Seeded operand/vector generators for the Vortex-V FPU (ADR 0019).
 
 Shared by the SoftFloat fixture generator (scripts/fpu_softfloat_fixture.py), the model
 cross-check (model/test_fpu_model.py) and the RTL bench (verif/fpu/test_fpu.py), so all

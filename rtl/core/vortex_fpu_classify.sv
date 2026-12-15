@@ -1,4 +1,4 @@
-// vortex_fpu_classify.sv: decode one FP register operand (ADR 0018).
+// vortex_fpu_classify.sv: decode one FP register operand (ADR 0019).
 //
 // A single (fmt = S) that is not NaN-boxed (upper 32 bits not all ones) reads as the
 // canonical NaN, as the RISC-V spec requires. `val` is the register value as the

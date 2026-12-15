@@ -1,5 +1,5 @@
 /* softfloat_ref.c: Berkeley SoftFloat-3e (RISCV specialization) driver used as the
- * independent reference for the Vortex-V FPU golden model (ADR 0018).
+ * independent reference for the Vortex-V FPU golden model (ADR 0019).
  *
  * Reads lines "op fmt rm a b c" (op/fmt/rm decimal, a/b/c hex 64-bit register values,
  * rm already resolved, i.e. never DYN) on stdin and prints "result flags" (hex) per line.

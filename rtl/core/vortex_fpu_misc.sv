@@ -1,4 +1,4 @@
-// vortex_fpu_misc.sv: the non-arithmetic F/D ops (ADR 0018), purely combinational:
+// vortex_fpu_misc.sv: the non-arithmetic F/D ops (ADR 0019), purely combinational:
 // FSGNJ/FSGNJN/FSGNJX, FMIN/FMAX (IEEE 754-2019 minimumNumber/maximumNumber as the
 // RISC-V spec defines them), FEQ/FLT/FLE, FCLASS, FMV.X.W/D and FMV.W/D.X.
 `ifndef VORTEX_FPU_MISC_SV
