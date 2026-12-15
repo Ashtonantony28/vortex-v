@@ -75,6 +75,8 @@ fsm_encoding.os
 
 # ---- Simulation / test output ----
 sim_out/
+# rvgen_gc.py output: assembly, ELFs, images (regenerated from the seed)
+verif/crv/build_gc/
 waves/
 logs/
 *.tmp
