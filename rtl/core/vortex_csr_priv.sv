@@ -17,7 +17,8 @@
 // mcounteren/scounteren (CY, TM, IR), cycle/time/instret and mcycle/minstret,
 // mhartid = HARTID, and read-zero / write-ignored menvcfg, senvcfg,
 // mcountinhibit, mhpmevent3-31, mhpmcounter3-31, hpmcounter3-31, pmpcfg0/2,
-// pmpaddr0-15, the ID registers and mconfigptr. Xmlacc's mlcfg/mlstat as before.
+// pmpaddr0-15, tselect/tdata1-3 (no triggers), the ID registers and mconfigptr.
+// Xmlacc's mlcfg/mlstat as before. With FPU = 1: fflags/frm/fcsr, mstatus.FS and SD.
 //
 // mip: MSIP, MTIP and MEIP follow the input pins; SEIP reads as the software bit
 // OR the irq_seip pin (read-modify-writes use the software bit alone); STIP and
@@ -186,6 +187,8 @@ module vortex_csr_priv
       CSR_FFLAGS, CSR_FRM, CSR_FCSR: exists = FPU;
       default: exists = is_hpm
                      || (csr_addr[11:4] == CSR_PMPADDR0[11:4])               // pmpaddr0-15
+                     || (csr_addr[11:N_TRIGGER_CSRS_LOG]
+                         == CSR_TSELECT[11:N_TRIGGER_CSRS_LOG])              // tselect, tdata1-3
                      || ((csr_addr[11:5] == CSR_MCOUNTINHIBIT[11:5])
                          && (csr_addr[4:0] >= 5'(N_HPM_LO)));               // mhpmevent3-31
     endcase

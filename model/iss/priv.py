@@ -69,7 +69,8 @@ def csr_exists(csr: int) -> bool:
     return (csr in PRIV_CSRS
             or 0xC03 <= csr <= 0xC1F or 0xB03 <= csr <= 0xB1F      # hpmcounter3-31
             or 0x323 <= csr <= 0x33F                                 # mhpmevent3-31
-            or 0x3B0 <= csr <= 0x3BF)                                # pmpaddr0-15
+            or 0x3B0 <= csr <= 0x3BF                                 # pmpaddr0-15
+            or 0x7A0 <= csr <= 0x7A3)                                # tselect, tdata1-3 (RAZ/WI)
 
 
 # mstatus fields

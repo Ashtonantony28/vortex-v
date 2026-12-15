@@ -79,7 +79,7 @@ def _check_bus(dut, iaddr, daddr=None, nbytes=1):
 
 def _mmio_store(state, addr, data):
     """Side effects of a store: tohost ends the run, MTIMECMP sets the timer."""
-    if addr == TOHOST_ADDR:
+    if addr == state.get("tohost_addr", TOHOST_ADDR):
         state["tohost"] = data & MASK64
         state["halt"] = True
     elif addr == MTIMECMP_ADDR:
@@ -244,7 +244,8 @@ async def _mem_model_sync(dut, mem, state):
             dut.dmem_rdata.value = nxt["d"]
 
 
-async def run_program(dut, words, max_cycles=2000, debug=False, data=None, stall=None):
+async def run_program(dut, words, max_cycles=2000, debug=False, data=None, stall=None,
+                      tohost_addr=TOHOST_ADDR):
     """Reset, load `words` at RESET_PC, run until tohost halt. Returns (retires, mem, state).
 
     `data` optionally seeds the data region: list of (addr, nbytes, value).
@@ -269,12 +270,16 @@ async def run_program(dut, words, max_cycles=2000, debug=False, data=None, stall
     irq_meip, irq_seip and irq_msip, and state["irqs"] records the mip pin bits.
     `stall=(seed, probability, max_len)` injects random stall bursts (_mem_model_m2).
     state["fencei"] counts fencei pulses.
+
+    `tohost_addr`: an image whose tohost is not at the core's TOHOST_ADDR parameter
+    (riscv-tests with a large .text.init). The core does not halt on that store, so
+    the run ends with the retire of the store itself.
     """
     clk_task = cocotb.start_soon(Clock(dut.clk, 10, units="ns").start())
     mem = _load_program(words, data=data)
     state = {"halt": False, "tohost": None, "stop": False, "mlstat_sat": 0, "cycles": 0,
              "mtimecmp": MASK64, "ext": 0, "ext_at": None, "irqs": [], "pins": 0,
-             "stall_cfg": stall, "fencei": 0, "stall_cycles": 0}
+             "stall_cfg": stall, "fencei": 0, "stall_cycles": 0, "tohost_addr": tohost_addr}
     has_irq = hasattr(dut, "irq_timer")
     has_m2 = hasattr(dut, "stall")              # docs/M2-INTERFACE.md ports
     priv = _priv()
@@ -360,7 +365,7 @@ async def run_program(dut, words, max_cycles=2000, debug=False, data=None, stall
                 dut._log.info("retire pc=%016x wbv=%d rd=%d data=%016x",
                               r["pc"], r["wbv"], r["rd"], r["data"])
         state["mlstat_sat"] = _safe_int(dut.dbg_mlstat_sat, 0)
-        if state["halt"] and rv == 0 and len(retires) > 0:
+        if state["halt"] and len(retires) > 0 and (rv == 0 or tohost_addr != TOHOST_ADDR):
             break
 
     state["stop"] = True
@@ -411,7 +416,7 @@ def _iss_take_irq(iss, name, i, mip):
 
 
 async def cosim_lockstep(dut, name, words, data=None, max_cycles=2000, mem_check=None,
-                         stall=None):
+                         stall=None, iss_mem_size=1 << 20, tohost_addr=TOHOST_ADDR):
     """Run `words` on the RTL and compare every retired instruction with the ISS.
 
     Each RTL retire is matched by one ISS step on (pc, writeback-valid, rd, value).
@@ -426,20 +431,20 @@ async def cosim_lockstep(dut, name, words, data=None, max_cycles=2000, mem_check
     which shares the harness's bus-error region; `stall` is passed to run_program.
     """
     iss_mod = _iss_module()
-    mem_iss = iss_mod.Memory(base=RESET_PC)
+    mem_iss = iss_mod.Memory(base=RESET_PC, size=iss_mem_size)
     mem_iss.load_words(words, base=RESET_PC)
     if data:
         for addr, nbytes, val in data:
             mem_iss.store(addr, nbytes, val)
     if _priv():
         from model.iss.priv import PrivHart
-        iss = PrivHart(mem=mem_iss, reset_pc=RESET_PC, tohost_addr=TOHOST_ADDR,
+        iss = PrivHart(mem=mem_iss, reset_pc=RESET_PC, tohost_addr=tohost_addr,
                        bus_error=bus_error, fpu=_fpu())
     else:
         iss = iss_mod.Hart(mem=mem_iss, reset_pc=RESET_PC, tohost_addr=TOHOST_ADDR, traps=True)
 
     retires, mem_rtl, state = await run_program(dut, words, max_cycles=max_cycles, data=data,
-                                                stall=stall)
+                                                stall=stall, tohost_addr=tohost_addr)
 
     irqs = list(state["irqs"])
     for i, rtl_rec in enumerate(retires):

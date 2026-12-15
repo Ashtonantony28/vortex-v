@@ -19,7 +19,8 @@ def bus_error(paddr):
     return BUSERR_BASE <= paddr < BUSERR_BASE + BUSERR_SIZE
 
 
-def make_hart(image=None, words=None, data=None, fpu=False, mem_size=1 << 20):
+def make_hart(image=None, words=None, data=None, fpu=False, mem_size=1 << 20,
+              tohost_addr=TOHOST_ADDR):
     """A PrivHart over a fresh memory holding `image` (bytes) or `words` at RESET_PC."""
     from model.iss.priv import PrivHart
     from model.iss.rv64i import Memory
@@ -30,7 +31,7 @@ def make_hart(image=None, words=None, data=None, fpu=False, mem_size=1 << 20):
         mem.load_words(words, base=RESET_PC)
     for addr, n, v in data or ():
         mem.store(addr, n, v)
-    return PrivHart(mem=mem, reset_pc=RESET_PC, tohost_addr=TOHOST_ADDR, bus_error=bus_error,
+    return PrivHart(mem=mem, reset_pc=RESET_PC, tohost_addr=tohost_addr, bus_error=bus_error,
                     fpu=fpu)
 
 

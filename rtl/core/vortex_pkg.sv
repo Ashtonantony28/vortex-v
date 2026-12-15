@@ -293,6 +293,10 @@ package vortex_pkg;
   localparam logic [63:0] MISA_PRIV_VALUE  = (64'd2 << 62) | (64'd1 << 0) | (64'd1 << 2)
                                            | (64'd1 << 8) | (64'd1 << 12) | (64'd1 << 18)
                                            | (64'd1 << 20) | (64'd1 << 23);
+  // Debug-trigger CSRs tselect, tdata1-3: read zero, writes ignored (no triggers;
+  // tdata1 = 0 is how software discovers that, RISC-V debug spec 5.7)
+  localparam logic [11:0] CSR_TSELECT      = 12'h7A0;
+  localparam int unsigned N_TRIGGER_CSRS_LOG = 2;   // 0x7A0-0x7A3
   // F/D on the PRIV=1 hart (FPU=1, ADR 0019)
   localparam logic [63:0] MISA_FD_BITS     = (64'd1 << 3) | (64'd1 << 5);
   localparam int unsigned MSTATUS_FS_LO    = 13;    // FS[1:0]: Off, Initial, Clean, Dirty
